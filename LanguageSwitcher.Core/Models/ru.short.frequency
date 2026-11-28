@@ -1,0 +1,57 @@
+# Language Switcher short-word lexicon v2
+# Derived from Leipzig Corpora Collection: rus_news_2024_100K
+# Source: https://wortschatz.uni-leipzig.de/en/download
+# License: CC BY 4.0
+# Changes: only lowercase alphabetic word forms with length 1-2;
+#          minimum corpus frequency = 30; sorted by word.
+# Project-curated compatibility entry: б — the conversational short form of
+# the Russian particle "бы". It is data, not an algorithm exception.
+а 4474
+б 1
+бы 1043
+в 51130
+во 1767
+вы 1268
+г 52
+га 45
+да 93
+до 3474
+ее 1813
+её 125
+ей 328
+же 1719
+за 4888
+и 38951
+из 6058
+им 521
+их 2522
+к 5683
+кг 112
+км 147
+ко 113
+ли 725
+м 44
+мм 31
+мы 1965
+на 25420
+не 13197
+ни 561
+но 2873
+ну 36
+о 5294
+об 1208
+он 3578
+от 4778
+по 10139
+с 14974
+см 37
+со 1907
+т 40
+та 41
+те 268
+то 2303
+ту 40
+ты 210
+у 2833
+уж 59
+я 1053

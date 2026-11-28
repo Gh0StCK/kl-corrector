@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>LanguageSwitcher.Core</RootNamespace>
+    <AssemblyName>LanguageSwitcher.Core</AssemblyName>
+    <Version>0.6.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Models\*.frequency" />
+    <EmbeddedResource Include="Models\*.ngram" />
+    <EmbeddedResource Include="Models\*.json" />
+  </ItemGroup>
+
+</Project>

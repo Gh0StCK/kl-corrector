@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      The solution has no external PackageReference items, so a network audit
+      cannot find an affected dependency and only slows offline builds.
+      Re-enable NuGetAudit when the first external package is introduced.
+    -->
+    <NuGetAudit>false</NuGetAudit>
+    <EnableBetaDiagnostics Condition="'$(EnableBetaDiagnostics)' == ''">true</EnableBetaDiagnostics>
+    <DefineConstants Condition="'$(EnableBetaDiagnostics)' == 'true'">$(DefineConstants);BETA_DIAGNOSTICS</DefineConstants>
+    <EnableDirectKeyboardInjection Condition="'$(EnableDirectKeyboardInjection)' == ''">true</EnableDirectKeyboardInjection>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(EnableDirectKeyboardInjection)' == 'true'">
+    <DefineConstants>$(DefineConstants);EXPERIMENTAL_DIRECT_INPUT</DefineConstants>
+  </PropertyGroup>
+  <!-- The legacy clipboard path is diagnostic-only; never replace normal F5 output. -->
+  <PropertyGroup Condition="'$(EnableDirectKeyboardInjection)' == 'false'">
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory).tmp\clipboard-input</ArtifactsPath>
+  </PropertyGroup>
+</Project>

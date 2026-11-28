@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 7,
+  "dataVersion": "2026.11-v21",
+  "policy": {
+    "minimumWordLength": 3,
+    "frequencyEvidenceWeight": 1,
+    "knownWordCandidate": {
+      "minimumReplacementScore": 35,
+      "minimumScoreDifference": 3,
+      "minimumHeuristicScore": 80,
+      "maximumOriginalNGramScore": 25,
+      "maximumReplacementScoreDeficit": 1
+    },
+    "contextualCandidate": {
+      "minimumReplacementScore": 40,
+      "minimumScoreDifference": 0,
+      "minimumHeuristicScore": 80
+    },
+    "standaloneLayoutKeyCandidate": {
+      "minimumLength": 9,
+      "minimumReplacementScore": 45,
+      "minimumScoreDifference": 0,
+      "minimumHeuristicScore": 90
+    },
+    "englishToRussian": [
+      {
+        "minimumLength": 3,
+        "maximumLength": 3,
+        "minimumReplacementScore": 80,
+        "minimumScoreDifference": 25
+      },
+      {
+        "minimumLength": 4,
+        "maximumLength": 5,
+        "minimumReplacementScore": 65,
+        "minimumScoreDifference": 25
+      },
+      {
+        "minimumLength": 6,
+        "maximumLength": 8,
+        "minimumReplacementScore": 55,
+        "minimumScoreDifference": 25
+      },
+      {
+        "minimumLength": 9,
+        "maximumLength": null,
+        "minimumReplacementScore": 55,
+        "minimumScoreDifference": 25
+      }
+    ],
+    "russianToEnglish": [
+      {
+        "minimumLength": 3,
+        "maximumLength": 3,
+        "minimumReplacementScore": 80,
+        "minimumScoreDifference": 25
+      },
+      {
+        "minimumLength": 4,
+        "maximumLength": 5,
+        "minimumReplacementScore": 65,
+        "minimumScoreDifference": 20
+      },
+      {
+        "minimumLength": 6,
+        "maximumLength": 8,
+        "minimumReplacementScore": 60,
+        "minimumScoreDifference": 25
+      },
+      {
+        "minimumLength": 9,
+        "maximumLength": null,
+        "minimumReplacementScore": 80,
+        "minimumScoreDifference": 25
+      }
+    ]
+  },
+  "russian": {
+    "supplementalWordForms": [
+      "напиши", "пиши", "скажи", "ответь", "ответьте", "объясни", "объясните",
+      "покажи", "покажите", "проверь", "попробуй", "сделай", "подскажи", "подскажите",
+      "глянь", "гляньте", "штуки", "штуке", "душнилы", "вытянутых", "слушай"
+    ],
+    "vowels": "аеёиоуыэюя",
+    "commonStarts": [
+      "вз", "вы", "до", "за", "из", "на", "не", "об", "от", "по",
+      "под", "при", "про", "раз", "с", "со"
+    ],
+    "commonEndings": [
+      "ая", "ее", "ий", "ие", "ия", "ка", "ла", "ли", "но", "ое",
+      "ов", "ой", "ом", "ть", "ый", "ые", "ый", "ют", "ет"
+    ],
+    "invalidCombinations": [
+      "ъъ", "ъы", "ыъ", "ыы", "ыь", "ьъ", "ьы", "ьь",
+      "гщ", "дщ", "жщ", "кщ", "тщ", "фщ", "чщ", "шщ", "щч", "щщ",
+      "жы", "шы", "чю", "чя", "щю", "щя"
+    ],
+    "invalidStartCharacters": "ъьы",
+    "invalidEndCharacters": "ъ",
+    "penalizeQWithoutU": false,
+    "nGramResourceName": "LanguageSwitcher.Core.Models.ru.ngram",
+    "frequencyLexicon": {
+      "resourceName": "LanguageSwitcher.Core.Models.ru.frequency",
+      "dataVersion": "leipzig-rus-news-2024-100k-min3-v1",
+      "source": "Leipzig Corpora Collection: rus_news_2024_100K (modified extract)",
+      "license": "CC BY 4.0; see THIRD-PARTY-NOTICES.md"
+    },
+    "shortWordLexicon": {
+      "resourceName": "LanguageSwitcher.Core.Models.ru.short.frequency",
+      "dataVersion": "leipzig-rus-news-2024-100k-short-min30-plus-project-v2",
+      "source": "Leipzig rus_news_2024_100K modified extract plus documented project-curated entries",
+      "license": "CC BY 4.0; see THIRD-PARTY-NOTICES.md"
+    }
+  },
+  "english": {
+    "vowels": "aeiouy",
+    "commonStarts": [
+      "a", "be", "co", "de", "en", "ex", "he", "in", "pre", "pro",
+      "re", "st", "th", "un"
+    ],
+    "commonEndings": [
+      "al", "ed", "en", "er", "es", "ful", "ing", "ion", "ive",
+      "less", "ly", "ment", "ness", "ous", "s", "tion"
+    ],
+    "invalidCombinations": [
+      "bq", "cq", "dq", "fq", "gq", "hq", "jq", "kq", "lq", "mq",
+      "nq", "pq", "qq", "rq", "sq", "tq", "vq", "wq", "xq", "yq",
+      "zq", "hb", "jj", "qj", "qz", "wz", "xj", "zx"
+    ],
+    "invalidStartCharacters": "",
+    "invalidEndCharacters": "qv",
+    "penalizeQWithoutU": true,
+    "nGramResourceName": "LanguageSwitcher.Core.Models.en.ngram",
+    "frequencyLexicon": {
+      "resourceName": "LanguageSwitcher.Core.Models.en.frequency",
+      "dataVersion": "leipzig-eng-news-2024-100k-min3-v1",
+      "source": "Leipzig Corpora Collection: eng_news_2024_100K (modified extract)",
+      "license": "CC BY 4.0; see THIRD-PARTY-NOTICES.md"
+    }
+  },
+  "protectedCodeTerms": [
+    "break", "case", "catch", "class", "cmd", "const", "dotnet",
+    "else", "enum", "false", "finally", "for", "foreach", "git",
+    "if", "int", "namespace", "new", "node", "npm", "null",
+    "pip", "powershell", "private", "protected", "public", "python",
+    "return", "static", "string", "struct", "switch", "true",
+    "using", "var", "void", "while"
+  ]
+}

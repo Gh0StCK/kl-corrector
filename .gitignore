@@ -1,0 +1,38 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+artifacts/
+.build/
+.tmp/
+
+# Local development instructions and workspace-only material
+/.agents/
+/.codex/
+/1.5_0/
+/AGENTS.md
+/docs/CURRENT_WORK.md
+/docs/ISSUES.md
+
+# Previous artwork kept locally
+/LanguageSwitcher/Assets/LanguageSwitcher.ico
+/LanguageSwitcher/Assets/LanguageSwitcher.Source.png
+/tools/Build-ApplicationIcon.py
+
+# Runtime data and credentials
+logs/
+crash-reports/
+settings.json
+learning.json
+usage-statistics.json
+*.log
+*.dmp
+*.tmp
+*.userprefs
+.env
+.env.*
+*.pfx
+*.p12
+*.key

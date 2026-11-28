@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="LanguageSwitcher.Core/LanguageSwitcher.Core.csproj" />
+  <Project Path="LanguageSwitcher/LanguageSwitcher.csproj" />
+  <Project Path="LanguageSwitcher.Tests/LanguageSwitcher.Tests.csproj" />
+</Solution>
