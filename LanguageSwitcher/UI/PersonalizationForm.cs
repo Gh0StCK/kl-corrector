@@ -105,14 +105,13 @@ internal sealed class PersonalizationForm : Form
 
         var header = UiControlFactory.CreateDialogHeader(
             "Персонализация",
-            "Выбирайте строки с Ctrl/Shift; Ctrl+A выделяет все найденные строки.",
+            null,
             DialogGlyphs.Person);
         layout.Controls.Add(header, 0, 0);
 
         var help = UiControlFactory.CreateDialogNote(
             "Как это работает",
-                "• Учитываются подтверждённые отмены автоисправлений и первые ручные исправления, без повторов по кругу.\n" +
-            "• Предложение появится после 3 одинаковых действий минимум в 2 сеансах. Для включения нажмите «Применить».",
+            "Предложения появляются после трёх одинаковых исправлений или отмен за два сеанса или больше. Повторы подряд не учитываются.",
             DialogGlyphs.Info);
         help.Padding = new Padding(UiSpacing.Information, UiSpacing.Small, UiSpacing.Information, UiSpacing.Small);
         layout.Controls.Add(help, 0, 1);
@@ -297,8 +296,7 @@ internal sealed class PersonalizationForm : Form
         icon.ForeColor = UiColors.DialogAccent;
         icon.Anchor = AnchorStyles.Left;
         var message = UiControlFactory.CreateHelpLabel(
-            "Отклонённые и отключённые решения не включаются автоматически. Удаление сигнала разрешает обучение заново. " +
-            "Явные исключения и замены всегда имеют приоритет.");
+            "Отклонённые и отключённые правила не включаются сами. Удаление сигнала позволяет накопить его заново. Исключения и замены имеют приоритет.");
         message.ForeColor = UiColors.DialogText;
         message.Margin = Padding.Empty;
         status.Controls.Add(icon, 0, 0);

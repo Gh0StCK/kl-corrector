@@ -50,7 +50,7 @@ internal sealed class RecognitionJournalForm : Form
         }
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         var header = UiControlFactory.CreateDialogHeader(
-            "Журнал распознавания", "Конкретные примеры для локальной проверки качества.", DialogGlyphs.Document);
+            "Журнал распознавания", null, DialogGlyphs.Document);
         header.Margin = new Padding(0, 0, 0, UiSpacing.Information);
         layout.Controls.Add(header);
 
@@ -62,16 +62,13 @@ internal sealed class RecognitionJournalForm : Form
             Margin = new Padding(0, 0, 0, UiSpacing.Small)
         };
         var recorded = UiControlFactory.CreateDialogNote("Что сохраняется",
-            "Исправления вручную, отмены, сбои, смешанные слова и отдельные сомнительные решения. " +
-            "Обычные успешные слова и предложения не записываются.", DialogGlyphs.List,
+            "Исправления вручную, отмены, сбои, смешанные слова и часть сомнительных случаев. Обычный ввод не записывается.", DialogGlyphs.List,
             UiColors.InformationSurface);
         var privacy = UiControlFactory.CreateDialogNote("Конфиденциальность",
-            "В журнал могут попасть личные слова из переписки. Парольные и запрещённые " +
-            "поля не записываются. Ничего не отправляется наружу.", DialogGlyphs.Shield,
+            "Может содержать личные слова. Парольные и запрещённые поля не записываются. Данные остаются на ПК.", DialogGlyphs.Shield,
             UiColors.SuccessSurface);
         var storage = UiControlFactory.CreateDialogNote("Хранение",
-            "До 45 дней и 128 МБ. При достижении лимита удаляются самые старые записи. " +
-            "Счётчики статистики хранятся отдельно.", DialogGlyphs.Storage, UiColors.DialogLavender);
+            "До 45 дней и 128 МБ. Старые записи удаляются автоматически.", DialogGlyphs.Storage, UiColors.DialogLavender);
         var cards = new[] { recorded, privacy, storage };
         foreach (var note in cards)
         {
@@ -129,8 +126,7 @@ internal sealed class RecognitionJournalForm : Form
         layout.Controls.Add(statusStrip);
 
         var incident = UiControlFactory.CreateDialogNote("Последние автозамены (временный список)",
-            "Можно выбрать одну из последних пяти автозамен за пять минут. " +
-            "До отметки этот список хранится только в памяти.", DialogGlyphs.List, UiColors.Surface);
+            "До пяти автозамен за пять минут. До отметки — только в памяти.", DialogGlyphs.List, UiColors.Surface);
         incident.Dock = DockStyle.Fill;
         incident.RowCount = 4;
         incident.Margin = Padding.Empty;
@@ -156,7 +152,7 @@ internal sealed class RecognitionJournalForm : Form
             SortMode = DataGridViewColumnSortMode.NotSortable
         });
         UiControlFactory.ConfigureEmptyGridState(_operations,
-            "Недавних автозамен нет.\nЗдесь появятся операции, которые можно отметить как сбой.",
+            "Недавних автозамен нет.",
             DialogGlyphs.Document);
         incident.Controls.Add(_operations);
 

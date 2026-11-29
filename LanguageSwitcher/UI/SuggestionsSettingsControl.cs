@@ -53,8 +53,7 @@ internal sealed class SuggestionsSettingsControl : UserControl
         open.Click += (_, _) => OpenRequested?.Invoke();
         card.Controls.Add(open);
         card.Controls.Add(UiControlFactory.CreateHelpLabel(
-            "Программа сохраняет примеры ручных исправлений и отмен на этом компьютере. " +
-            "Предложенное правило начинает действовать только после подтверждения."));
+            "Примеры исправлений и отмен хранятся локально. Предложения действуют только после подтверждения."));
         Controls.Add(card);
         SetCounts(active: 0, pending: 0);
     }

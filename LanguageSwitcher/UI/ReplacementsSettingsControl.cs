@@ -33,8 +33,8 @@ internal sealed class ReplacementsSettingsControl : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        layout.Controls.Add(UiControlFactory.CreateHelpLabel(
-            "Точные пользовательские замены имеют приоритет над автоматическим распознаванием."));
+        var priority = UiControlFactory.CreateHelpLabel("Точные замены важнее автоисправлений.");
+        layout.Controls.Add(priority);
         var editor = CreateEditor();
         layout.Controls.Add(editor);
 
@@ -46,51 +46,17 @@ internal sealed class ReplacementsSettingsControl : UserControl
         editor.Controls.Add(_validationMessage);
 
         ConfigureGrid();
-        var list = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            Margin = Padding.Empty
-        };
-        list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        list.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        list.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        list.Controls.Add(_grid);
-        var note = UiControlFactory.CreateHelpLabel(
-            "Точное совпадение заменяется указанным текстом. Изменения применяются после «Сохранить».");
-        UiControlFactory.SetOwnedFont(note, new Font(Font.FontFamily, 10F));
-        var noteRow = new TableLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Top,
-            ColumnCount = 2,
-            Margin = Padding.Empty
-        };
-        noteRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        noteRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        noteRow.Controls.Add(DialogGlyphs.CreateLabel(DialogGlyphs.Info, 12F));
-        noteRow.Controls.Add(note);
-        var noteCard = SettingsCard.Wrap(noteRow);
-        note.Margin = Padding.Empty;
-        noteCard.Padding = new Padding(UiSpacing.Small);
-        noteCard.BackColor = UiColors.InformationSurface;
-        note.BackColor = Color.Transparent;
-        note.ForeColor = UiColors.DialogMuted;
-        noteCard.Margin = new Padding(0, UiSpacing.Small, 0, 0);
-        list.Controls.Add(noteCard);
-        var listCard = SettingsCard.Wrap(list, "Список замен", fill: true,
+        var listCard = SettingsCard.Wrap(_grid, "Список замен", fill: true,
             glyph: DialogGlyphs.List, spacious: true);
         listCard.Margin = Padding.Empty;
         layout.Controls.Add(listCard);
 
         UiControlFactory.FillScrollablePage(this, layout, minimumHeight: 400,
             minimumContentHeight: () => editor.GetPreferredSize(new Size(layout.ClientSize.Width, 0)).Height +
-                editor.Margin.Vertical + layout.Controls[0].GetPreferredSize(new Size(layout.ClientSize.Width, 0)).Height +
-                layout.Controls[0].Margin.Vertical + listCard.Padding.Vertical + listCard.Margin.Vertical +
+                editor.Margin.Vertical + priority.GetPreferredSize(new Size(layout.ClientSize.Width, 0)).Height +
+                priority.Margin.Vertical + listCard.Padding.Vertical + listCard.Margin.Vertical +
                 listCard.Controls[0].GetPreferredSize(Size.Empty).Height + listCard.Controls[0].Margin.Vertical +
-                noteCard.GetPreferredSize(new Size(Math.Max(1, layout.ClientSize.Width - listCard.Padding.Horizontal), 0)).Height +
-                noteCard.Margin.Vertical + Math.Max(100 * DeviceDpi / 96, _grid.ColumnHeadersHeight + 70 * DeviceDpi / 96));
+                Math.Max(100 * DeviceDpi / 96, _grid.ColumnHeadersHeight + 70 * DeviceDpi / 96));
         RefreshState();
     }
 

@@ -11,7 +11,6 @@ internal sealed class HotkeysSettingsControl : UserControl
     private readonly Label _validationMessage = new();
     private readonly Button _resetButton =
         new SettingsButton("Восстановить сочетания по умолчанию", glyph: DialogGlyphs.Refresh);
-    private readonly ToolTip _toolTip = new();
     private HotkeyCaptureTextBox? _lastEdited;
     private bool _loading;
 
@@ -38,19 +37,9 @@ internal sealed class HotkeysSettingsControl : UserControl
             new ColumnStyle(SizeType.Percent, 60F));
 
         var help = UiControlFactory.CreateHelpLabel(
-            "Выбранные сочетания перехватываются глобально. Остальные " +
-            "клавиши передаются активному приложению как обычно.");
+            "Сочетания действуют глобально. Без Break/Pause — F6–F12 с Ctrl, Alt или Shift.");
         help.Margin = new Padding(0, 0, 0, UiSpacing.Small);
         card.Controls.Add(help);
-
-        var captureHint = UiControlFactory.CreateHelpLabel(
-            "Нажмите на поле, затем введите новое сочетание клавиш. " +
-            "Если нет Break/Pause, используйте F6–F12 с Ctrl, Alt или Shift. " +
-            "Escape отменяет изменение.");
-        var hintCard = new SettingsCard { BackColor = UiColors.InformationSurface };
-        captureHint.Margin = Padding.Empty;
-        hintCard.Controls.Add(captureHint);
-        card.Controls.Add(hintCard);
 
         ConfigureCapture(
             _manualHotkey,
@@ -154,10 +143,6 @@ internal sealed class HotkeysSettingsControl : UserControl
             _validationMessage.Text = message;
             _validationMessage.Visible = true;
         };
-        _toolTip.SetToolTip(
-            capture,
-            "Установите фокус и нажмите Break/Pause или F6–F12 " +
-            "с Ctrl, Alt или Shift.");
     }
 
     private static Label CreateActionLabel(

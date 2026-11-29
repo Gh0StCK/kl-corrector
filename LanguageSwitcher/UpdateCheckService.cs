@@ -120,13 +120,11 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
             if (installer is null || installer.Content.Headers.ContentLength is long length && length != package.Size)
                 return null;
             using var installerStream = await installer.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            var path = Path.Combine(Path.GetTempPath(), $"KL-Corrector-update-{Guid.NewGuid():N}.part");
-            staging = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920,
-                FileOptions.Asynchronous | FileOptions.DeleteOnClose);
-            if (await CopyBoundedAsync(installerStream, staging, package.Size, token).ConfigureAwait(false) != package.Size)
+            staging = UpdatePackageCache.CreatePart();
+            using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            if (await CopyBoundedAsync(installerStream, staging, package.Size, token, sha256).ConfigureAwait(false) != package.Size)
                 return null;
-            staging.Position = 0;
-            var downloadedDigest = await SHA256.HashDataAsync(staging, token).ConfigureAwait(false);
+            var downloadedDigest = sha256.GetHashAndReset();
             if (!CryptographicOperations.FixedTimeEquals(package.Digest, downloadedDigest)) return null;
             token.ThrowIfCancellationRequested();
             var staged = new VerifiedUpdateInstaller(staging, package.Digest, silentProtocolVerified: requireSilent);
@@ -179,7 +177,8 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
         return null;
     }
 
-    private static async Task<int> CopyBoundedAsync(Stream source, Stream destination, int maxBytes, CancellationToken cancellationToken)
+    private static async Task<int> CopyBoundedAsync(Stream source, Stream destination, int maxBytes, CancellationToken cancellationToken,
+        IncrementalHash? hash = null)
     {
         var buffer = new byte[81920];
         var total = 0;
@@ -187,6 +186,7 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
         while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
         {
             if (read > maxBytes - total) return -1;
+            hash?.AppendData(buffer, 0, read);
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             total += read;
         }

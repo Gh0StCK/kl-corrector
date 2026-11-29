@@ -4891,6 +4891,8 @@ var tests = new (string Name, Action Run)[]
     ("Settings update check handles stable and current versions", UpdateCheckTests.StableAndCurrentVersions),
     ("Settings update check reports unavailable channels", UpdateCheckTests.UnavailableChannel),
     ("Settings update installation verifies release files", UpdateCheckTests.VerifiesInstallerBeforeStaging),
+    ("Settings update cache keeps new busy and unrelated files", UpdateCheckTests.UpdateCacheKeepsNewBusyAndUnrelatedFiles),
+    ("Settings update cache does not follow directory links", UpdateCheckTests.UpdateCacheDoesNotFollowDirectoryLinks),
     ("Settings automatic update requires signed silent support", UpdateCheckTests.VerifiesSilentProtocol),
     ("Settings automatic update launch is silent and targets the same folder", UpdateCheckTests.AutomaticLaunchArguments),
     ("Settings automatic update only starts with saved consent", AppearanceTests.StartupAutomaticUpdateUsesOnlySavedConsent),

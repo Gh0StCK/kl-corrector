@@ -1135,13 +1135,13 @@ public sealed partial class GlobalInputController : IDisposable
             StatusChanged?.Invoke(selection.State switch
             {
                 SelectedTextState.NoSelection =>
-                    "Сначала выделите текст.",
+                    "Нет выделенного текста.",
                 SelectedTextState.Unsupported =>
                     "Это поле не поддерживает исправление выделения.",
                 SelectedTextState.TooLong =>
                     "Выделено слишком много текста.",
                 SelectedTextState.MultiLine =>
-                    "Выделите текст в одной строке.",
+                    "Поддерживается только однострочное выделение.",
                 _ =>
                     "Не удалось безопасно прочитать выделенный текст."
             });

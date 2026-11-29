@@ -31,8 +31,7 @@ internal sealed class ExceptionsSettingsControl : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         layout.Controls.Add(UiControlFactory.CreateHelpLabel(
-            "Автоматическое исправление пропускает слова из этого списка. " +
-            "Ручное исправление остаётся доступным."));
+            "Исключения действуют только на автоисправление."));
 
         var inputLayout = new TableLayoutPanel
         {

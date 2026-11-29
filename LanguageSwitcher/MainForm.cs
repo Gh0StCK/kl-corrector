@@ -620,8 +620,7 @@ public sealed class MainForm : Form
             new SettingsNavigationPage(
                 "Общие",
                 _generalSettings,
-                "Основные настройки работы KL Corrector.",
-                "⚙"),
+                Symbol: "⚙"),
             new SettingsNavigationPage(
                 "Приложения",
                 _applicationsSettings,
@@ -639,8 +638,7 @@ public sealed class MainForm : Form
             new SettingsNavigationPage(
                 "Предложения",
                 _suggestionsSettings,
-                "Правила, предложенные на основе ваших исправлений и отмен.",
-                "✦"));
+                Symbol: "✦"));
         _navigation.AddCategory(
             "Управление",
             new SettingsNavigationPage(
@@ -652,13 +650,11 @@ public sealed class MainForm : Form
             new SettingsNavigationPage(
                 "Диагностика",
                 _diagnosticsSettings,
-                "Локальные инструменты для проверки работы программы.",
-                "⚒"),
+                Symbol: "⚒"),
             new SettingsNavigationPage(
                 "О программе",
                 _aboutSettings,
-                "Сведения о приложении KL Corrector.",
-                "ⓘ"));
+                Symbol: "ⓘ"));
         _navigation.SetRuntimeStatusControl(_header);
         _navigation.SelectPage(_generalSettings);
         page.Controls.Add(_navigation, 0, 0);

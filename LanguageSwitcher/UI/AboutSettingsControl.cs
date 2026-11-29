@@ -153,7 +153,7 @@ internal sealed class AboutSettingsControl : UserControl
             Margin = new Padding(0, UiSpacing.Small, 0, 0)
         };
         updates.Controls.Add(CreateUpdateRow(_manualUpdates, _startupUpdates, _automaticUpdates));
-        var explanation = CreateInformationLabel("«Проверить сейчас» ищет и запускает обновление. В автоматическом режиме — без подтверждения.");
+        var explanation = CreateInformationLabel("Автоматический режим устанавливает обновления без подтверждения.");
         explanation.Dock = DockStyle.Top;
         explanation.ForeColor = UiColors.SecondaryText;
         updates.Controls.Add(explanation);

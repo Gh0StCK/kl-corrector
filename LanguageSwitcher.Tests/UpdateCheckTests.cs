@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -9,6 +10,95 @@ namespace LanguageSwitcher.Tests;
 
 internal static class UpdateCheckTests
 {
+    internal static void UpdateCacheKeepsNewBusyAndUnrelatedFiles()
+    {
+        var directory = Directory.CreateTempSubdirectory("kl-update-cache-test-").FullName;
+        var now = DateTime.UtcNow;
+        var expired = Create("KL-Corrector-cache-00112233445566778899aabbccddeeff.exe", old: true);
+        var current = Create("KL-Corrector-cache-00112233445566778899aabbccddeef0.exe", old: false);
+        var busy = Create("KL-Corrector-cache-00112233445566778899aabbccddeef1.ready", old: true);
+        var unrelated = Create("KL-Corrector-cache-saved-copy.exe", old: true);
+        var text = Create("KL-Corrector-cache-00112233445566778899aabbccddeef2.txt", old: true);
+        var spaced = Create("KL-Corrector-cache-00112233445566778899aabbccddeef3 .exe", old: true);
+        var legacy = Create("KL-Corrector-update-00112233445566778899aabbccddeef4.exe", old: true);
+        var nested = Directory.CreateDirectory(Path.Combine(directory, "nested")).FullName;
+        var nestedFile = Path.Combine(nested, Path.GetFileName(expired));
+        File.WriteAllText(nestedFile, "fixture");
+        File.SetLastWriteTimeUtc(nestedFile, now.AddDays(-2));
+        try
+        {
+            using (File.Open(busy, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                UpdatePackageCache.RemoveExpired(directory, now);
+                Require(!File.Exists(expired), "An expired package in the cache should be removed.");
+                Require(File.Exists(busy), "A package in use must not be removed.");
+            }
+            UpdatePackageCache.RemoveExpired(directory, now);
+            Require(!File.Exists(busy), "An abandoned staging file should be removed once no longer in use.");
+            Require(File.Exists(current) && File.Exists(unrelated) && File.Exists(text) && File.Exists(spaced) &&
+                    File.Exists(legacy) && File.Exists(nestedFile),
+                "Do not remove recent, legacy or unrelated files or anything in a subdirectory.");
+        }
+        finally
+        {
+            foreach (var path in new[] { expired, current, busy, unrelated, text, spaced, legacy, nestedFile })
+                File.Delete(path);
+            Directory.Delete(nested);
+            Directory.Delete(directory);
+        }
+
+        string Create(string name, bool old)
+        {
+            var path = Path.Combine(directory, name);
+            File.WriteAllText(path, "fixture");
+            File.SetLastWriteTimeUtc(path, old ? now.AddDays(-2) : now.AddHours(-1));
+            return path;
+        }
+    }
+
+    internal static void UpdateCacheDoesNotFollowDirectoryLinks()
+    {
+        var root = Directory.CreateTempSubdirectory("kl-update-link-test-").FullName;
+        var target = Directory.CreateDirectory(Path.Combine(root, "outside")).FullName;
+        var alias = Path.Combine(root, "linked");
+        var outsideFile = Path.Combine(target, "KL-Corrector-cache-00112233445566778899aabbccddeeff.exe");
+        File.WriteAllText(outsideFile, "fixture");
+        var now = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(outsideFile, now.AddDays(-2));
+        try
+        {
+            // Junctions on NTFS can be created without administrator rights or Developer Mode.
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /v:off /c mklink /j \"%KLC_TEST_LINK%\" \"%KLC_TEST_LINK_TARGET%\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            start.Environment["KLC_TEST_LINK"] = alias;
+            start.Environment["KLC_TEST_LINK_TARGET"] = target;
+            using var process = Process.Start(start);
+            Require(process is not null && process.WaitForExit(5000), "The directory link fixture did not finish.");
+            if (process!.ExitCode != 0)
+            {
+                Console.WriteLine("  SKIP directory link check: junctions are unavailable on the test volume.");
+                return;
+            }
+
+            Require((File.GetAttributes(alias) & FileAttributes.ReparsePoint) != 0, "The fixture must be a directory link.");
+            UpdatePackageCache.RemoveExpired(alias, now);
+            Require(File.Exists(outsideFile), "The cleanup must not follow a link outside the cache.");
+        }
+        finally
+        {
+            if (Directory.Exists(alias)) Directory.Delete(alias);
+            File.Delete(outsideFile);
+            Directory.Delete(target);
+            Directory.Delete(root);
+        }
+    }
+
     internal static void ReadsPublicReleaseFeedWithoutApiQuota()
     {
         using var client = new HttpClient(new AssetResponse(request =>
@@ -49,7 +139,10 @@ internal static class UpdateCheckTests
     {
         using var key = RSA.Create(3072);
         var trustedKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
-        byte[] installer = [1, 2, 3];
+        var installer = new byte[81_921]; // Two reads at the production buffer size.
+        installer[0] = 1;
+        var corrupted = installer.ToArray();
+        corrupted[^1] = 2;
         foreach (var (tamper, redirect, protocol) in new[]
         {
             (0, false, 1), (1, false, 1), (2, false, 1), (3, false, 1), (4, false, 1), (5, false, 1),
@@ -61,7 +154,7 @@ internal static class UpdateCheckTests
             {
                 Version = tamper == 5 ? "9.9.8" : "9.9.9",
                 Installer = "KL-Corrector-9.9.9-win-x64-setup.exe",
-                Size = tamper == 4 ? 129 * 1024 * 1024 : tamper == 3 ? 4 : installer.Length,
+                Size = tamper == 4 ? 129 * 1024 * 1024 : tamper == 3 ? installer.Length + 1 : installer.Length,
                 Sha256 = Convert.ToHexString(SHA256.HashData(installer)),
                 SilentUpdateProtocol = protocol
             });
@@ -116,7 +209,7 @@ internal static class UpdateCheckTests
                 downloaded = true;
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(tamper == 2 ? [2, 2, 3] : installer)
+                    Content = new ByteArrayContent(tamper == 2 ? corrupted : installer)
                 };
             }
         }

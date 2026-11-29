@@ -19,14 +19,14 @@ internal sealed class DiagnosticsSettingsControl : UserControl
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 #if BETA_DIAGNOSTICS
         AddCard("Журнал распознавания", DialogGlyphs.Document,
-            "Отметьте недавнюю ошибочную замену или включите локальную запись примеров.",
+            "Недавние автозамены и локальные примеры ошибок.",
             "Открыть журнал…", () => RecognitionJournalRequested?.Invoke());
         AddCard("Статистика работы", DialogGlyphs.Statistics,
-            "Локальные счётчики без слов, названий приложений и содержимого полей.",
+            "Локальные счётчики без текста и названий приложений.",
             "Посмотреть статистику…", () => StatisticsRequested?.Invoke());
 #endif
         AddCard("Отчёты о сбоях", DialogGlyphs.Folder,
-            "Технические отчёты сохраняются локально без введённого текста, названий окон и приложений.",
+            "Отчёты остаются на компьютере, без текста, названий окон и приложений.",
             "Открыть отчёты о сбоях…", () => CrashReportsRequested?.Invoke());
         Controls.Add(layout);
 

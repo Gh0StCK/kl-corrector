@@ -58,6 +58,7 @@ internal static class Program
             return null;
         }
 
+        _ = Task.Run(() => UpdatePackageCache.RemoveExpired(UpdatePackageCache.DirectoryPath, DateTime.UtcNow));
         ApplicationConfiguration.Initialize();
         using var crashReportCollector = new CrashReportCollector();
         crashReportCollector.Start();

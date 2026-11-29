@@ -197,14 +197,14 @@ internal static class UiControlFactory
             Margin = new Padding(0, 0, 0, UiSpacing.Normal)
         };
 
-    public static Control CreateDialogHeader(string title, string description, string symbol)
+    public static Control CreateDialogHeader(string title, string? description, string symbol)
     {
         var header = new TableLayoutPanel
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 2,
+            RowCount = description is null ? 1 : 2,
             Margin = new Padding(0, 0, 0, UiSpacing.Normal)
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -218,13 +218,20 @@ internal static class UiControlFactory
         heading.ForeColor = UiColors.DialogText;
         SetOwnedFont(heading, new Font((SystemFonts.MessageBoxFont ?? Control.DefaultFont).FontFamily,
             21F, FontStyle.Bold));
-        var help = CreateHelpLabel(description);
-        help.ForeColor = UiColors.DialogMuted;
-        help.Margin = new Padding(0, 2, 0, 0);
         header.Controls.Add(icon, 0, 0);
-        header.SetRowSpan(icon, 2);
         header.Controls.Add(heading, 1, 0);
-        header.Controls.Add(help, 1, 1);
+        if (description is not null)
+        {
+            var help = CreateHelpLabel(description);
+            help.ForeColor = UiColors.DialogMuted;
+            help.Margin = new Padding(0, 2, 0, 0);
+            header.SetRowSpan(icon, 2);
+            header.Controls.Add(help, 1, 1);
+        }
+        else
+        {
+            heading.Anchor = AnchorStyles.Left;
+        }
         return header;
     }
 

@@ -62,9 +62,7 @@ internal sealed class UsageStatisticsForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var header = UiControlFactory.CreateDialogHeader("Статистика работы",
-            "Здесь сохраняются только агрегированные счётчики. " +
-            "Введённые слова, приложения и содержимое полей не записываются " +
-            "и никуда не отправляются.", DialogGlyphs.Statistics);
+            "Только локальные счётчики, без текста и названий приложений.", DialogGlyphs.Statistics);
         layout.Controls.Add(header, 0, 0);
 
         layout.Controls.Add(CreateFilterRow(), 0, 1);
@@ -337,11 +335,8 @@ internal sealed class UsageStatisticsForm : Form
     private void UpdateMetricExplanation()
     {
         _metricExplanation.Text = _metricTabs.SelectedIndex == 1
-            ? "Пиковые значения памяти, потоков и дескрипторов помогают оценить нагрузку. " +
-              "Ошибки операций и записи журнала указывают на технические сбои; " +
-              "сами по себе эти показатели не оценивают качество распознавания."
-            : "Доля отмен помогает заметить нежелательные автоисправления, " +
-              "а ручные исправления и неоднозначные решения — возможные пропуски.";
+            ? "Память, потоки и дескрипторы показывают нагрузку, ошибки — технические сбои."
+            : "Доля отмен указывает на возможные лишние исправления, ручные исправления — на пропуски.";
     }
 
     private void SizeMetricTabs()

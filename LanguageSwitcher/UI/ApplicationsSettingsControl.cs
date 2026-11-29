@@ -79,9 +79,8 @@ internal sealed class ApplicationsSettingsControl : UserControl
         _layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         _layout.Controls.Add(UiControlFactory.CreateHelpLabel(
-            "«Режим» задаёт, как исправлять текст в приложении. «Доступ к полям» " +
-            "относится только к полям, безопасность которых Windows не определила. " +
-            "Парольные поля не обрабатываются."), 0, 0);
+            "Доступ относится только к полям, безопасность которых Windows не определила. " +
+            "Парольные поля защищены."), 0, 0);
         _layout.Controls.Add(CreatePendingNotice(), 0, 1);
         _addButton.TabIndex = 1;
         _addButton.Click += (_, _) => AddProfileRequested?.Invoke();
