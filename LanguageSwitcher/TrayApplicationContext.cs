@@ -56,6 +56,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private bool _trayHintShown;
     private bool _personalizationBalloonActive;
     private BalloonPurpose _activeBalloonPurpose;
+    private string? _pendingStartupUpdate;
+    private Updates.VerifiedUpdateInstaller? _pendingInstaller;
     private UnverifiedInputContext? _accessNotificationContext;
 
     internal TrayApplicationContext(
@@ -115,6 +117,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 CheckPendingAccessReminders();
                 ShowPendingPersonalizationSuggestion();
+                _ = _mainForm.CheckForStartupUpdateAsync();
             });
         }
     }
@@ -177,7 +180,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _autoStartItem.Click += (_, _) => ToggleAutoStart();
 
         _aboutItem.Text = "О программе";
-        _aboutItem.Click += (_, _) => ShowAbout();
+        _aboutItem.Click += (_, _) => _mainForm.ShowUpdateSettings();
 
         _exitItem.Text = "Выход";
         _exitItem.Click += (_, _) => ExitApplication();
@@ -230,13 +233,21 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _personalizationBalloonActive = false;
                 OpenPersonalizationManagement();
             }
+            else if (purpose == BalloonPurpose.Update)
+            {
+                _mainForm.ShowUpdateSettings();
+            }
+            QueuePendingUpdateNotification();
         };
+        _notifyIcon.BalloonTipClosed += (_, _) => QueuePendingUpdateNotification(_activeBalloonPurpose);
     }
 
     private void SubscribeToEvents()
     {
         _mainForm.HiddenToTray += OnMainFormHiddenToTray;
         _mainForm.PauseToggleRequested += OnMainFormPauseToggleRequested;
+        _mainForm.StartupUpdateAvailable += OnStartupUpdateAvailable;
+        _mainForm.VerifiedUpdateReady += InstallVerifiedUpdate;
         _mainForm.UnverifiedInputChoiceCompleted +=
             OnUnverifiedInputChoiceCompleted;
         _userSettingsStore.SettingsChanged += OnUserSettingsChanged;
@@ -909,19 +920,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.Icon = AppIconProvider.ForTray;
     }
 
-    private void ShowAbout()
-    {
-        var version = AppVersionInfo.Current;
-
-        MessageBox.Show(
-            _mainForm,
-            $"KL Corrector {version}\n\n" +
-            "Локальное исправление русской и английской раскладок.",
-            "О программе",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
-    }
-
     private void ExitApplication()
     {
         if (_exitRequested)
@@ -939,6 +937,24 @@ public sealed class TrayApplicationContext : ApplicationContext
         _diagnosticLog.Info("ExitRequestedFromTray");
         _notifyIcon.Visible = false;
         _mainForm.Close();
+    }
+
+    private bool InstallVerifiedUpdate(Updates.VerifiedUpdateInstaller installer)
+    {
+        if (_exitRequested || !_mainForm.PrepareForApplicationExit()) return false;
+
+        _exitRequested = true;
+        _pendingInstaller = installer;
+        _notifyIcon.Visible = false;
+        _mainForm.Close();
+        return true;
+    }
+
+    internal Updates.VerifiedUpdateInstaller? TakePendingInstaller()
+    {
+        var installer = _pendingInstaller;
+        _pendingInstaller = null;
+        return installer;
     }
 
     private void RunOnUiThread(Action action)
@@ -968,6 +984,35 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void OnStartupUpdateAvailable(string version)
+    {
+        _pendingStartupUpdate = version;
+        ShowPendingUpdateNotification();
+    }
+
+    private void QueuePendingUpdateNotification(BalloonPurpose? closed = null)
+    {
+        if (_resourcesDisposed || !_mainForm.IsHandleCreated) return;
+        // Let any click belonging to the old notification run before showing a new one.
+        _mainForm.BeginInvoke(() =>
+        {
+            if (_resourcesDisposed) return;
+            if (closed == _activeBalloonPurpose) _activeBalloonPurpose = BalloonPurpose.None;
+            ShowPendingUpdateNotification();
+        });
+    }
+
+    private void ShowPendingUpdateNotification()
+    {
+        if (_resourcesDisposed || _activeBalloonPurpose != BalloonPurpose.None ||
+            _pendingStartupUpdate is not { } version) return;
+
+        _pendingStartupUpdate = null;
+        if (!_userSettingsStore.Current.CheckForUpdatesOnStartup) return;
+        _activeBalloonPurpose = BalloonPurpose.Update;
+        _notifyIcon.ShowBalloonTip(5000, "KL Corrector", $"Доступна версия {version}.", ToolTipIcon.Info);
+    }
+
     private void DisposeResources()
     {
         if (_resourcesDisposed)
@@ -979,6 +1024,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _diagnosticLog.Info("ApplicationClosing");
         _crashReportCollector.CompleteSession();
         _mainForm.HiddenToTray -= OnMainFormHiddenToTray;
+        _mainForm.StartupUpdateAvailable -= OnStartupUpdateAvailable;
+        _mainForm.VerifiedUpdateReady -= InstallVerifiedUpdate;
         _mainForm.PauseToggleRequested -= OnMainFormPauseToggleRequested;
         _mainForm.UnverifiedInputChoiceCompleted -=
             OnUnverifiedInputChoiceCompleted;
@@ -1020,6 +1067,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         None,
         AccessRequest,
         AccessSummary,
-        Personalization
+        Personalization,
+        Update
     }
 }

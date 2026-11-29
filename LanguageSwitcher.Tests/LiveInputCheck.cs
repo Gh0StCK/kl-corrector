@@ -127,8 +127,10 @@ internal static class LiveInputCheck
 
     private static void RunChecks()
     {
-        if (Process.GetProcessesByName("LanguageSwitcher").Length != 0)
-            throw new InvalidOperationException("Close LanguageSwitcher before live input checks.");
+        var currentProcessName = typeof(MainForm).Assembly.GetName().Name ?? "KL-Corrector";
+        if (Process.GetProcessesByName(currentProcessName).Length != 0 ||
+            Process.GetProcessesByName("LanguageSwitcher").Length != 0)
+            throw new InvalidOperationException("Close KL Corrector (including legacy Language Switcher) before live input checks.");
         if (new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(key => GetAsyncKeyState(key) < 0))
             throw new InvalidOperationException("Release keyboard modifiers before live checks.");
 

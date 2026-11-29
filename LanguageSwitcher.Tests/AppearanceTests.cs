@@ -7,6 +7,7 @@ using LanguageSwitcher.Personalization;
 using LanguageSwitcher.Settings;
 using LanguageSwitcher.Statistics;
 using LanguageSwitcher.UI;
+using LanguageSwitcher.Updates;
 
 namespace LanguageSwitcher.Tests;
 
@@ -425,6 +426,12 @@ internal static class AppearanceTests
                 CaptureReference(form, $"{captureName}-{(enabled ? "dark" : "light")}");
                 if (page is AboutSettingsControl)
                 {
+                    var modes = Descendants(page).OfType<RadioButton>().ToArray();
+                    Require(modes.Any(mode => mode.Text == "Вручную" && mode.Checked), "Default update mode must be manual.");
+                    Require(modes.Any(mode => mode.Text == "Уведомлять при запуске" && mode.Enabled), "Startup notifications must be configurable.");
+                    Require(Descendants(page).OfType<Button>().Any(button => button.Text == "Скачать и установить…" && !button.Visible),
+                        "Installation must not be offered without a signed release and a configured key.");
+                    Require(Descendants(page).OfType<Button>().Any(button => button.Text == "Проверить сейчас" && button.Enabled), "Manual update check must be available.");
                     Require(!((UserControl)page).VerticalScroll.Visible, "About page has a stale oversized content area: " +
                         $"page={page.ClientSize}; " + string.Join("; ", Descendants(page).OfType<TableLayoutPanel>()
                             .Select(item => $"{item.GetType().Name}={item.Bounds}, pref={item.GetPreferredSize(new Size(page.ClientSize.Width, 0))}, margin={item.Margin}")));
@@ -799,7 +806,82 @@ internal static class AppearanceTests
         Require(updates == 0, "A worker updated a window after its handle was destroyed.");
     });
 
-    private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check)
+    internal static void UpdateModeIsSavedAndManualCheckUsesNoOptIn()
+    {
+        var requests = 0;
+        using var client = UpdateCheckTests.CreateCheckClient(() => requests++);
+        WithWindow((form, store, log, directory) =>
+        {
+            form.ShowUpdateSettings();
+            var startup = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске");
+            var release = Descendants(form).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
+            var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
+            var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
+            var notifications = 0;
+            form.StartupUpdateAvailable += _ => notifications++;
+
+            form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
+            Require(requests == 0 && !release.Visible, "Manual mode must leave startup offline.");
+            check.PerformClick();
+            Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return check.Enabled; }, 3000),
+                "Manual check did not finish.");
+            Require(requests == 1 && release.Visible && notifications == 0 && !footer.SaveButton.Enabled,
+                "Manual check must show the release without startup notification or unsaved changes.");
+
+            startup.Checked = true;
+            Require(footer.SaveButton.Enabled, "Changing the update mode must mark settings dirty.");
+            form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
+            Require(requests == 1, "An unsaved choice must not cause a startup check.");
+            store.Save(form.CollectSettings());
+            var reloaded = new UserSettingsStore(log, directory);
+            Require(reloaded.Current.CheckForUpdatesOnStartup && reloaded.Current.ToEditable().CheckForUpdatesOnStartup,
+                "The update mode did not survive saving/reloading.");
+            using var tracker = new ForegroundApplicationTracker();
+            using var controller = new GlobalInputController(log, reloaded, tracker);
+            using var restarted = new MainForm(log, controller, reloaded, new AutoStartService(), tracker,
+                updateCheckService: new UpdateCheckService(client));
+            restarted.StartupUpdateAvailable += version =>
+            {
+                Require(version == "9.9.9", "Unexpected release version in notification.");
+                notifications++;
+            };
+            restarted.ShowUpdateSettings();
+            var task = restarted.CheckForStartupUpdateAsync();
+            Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return task.IsCompleted; }, 3000),
+                "Startup check did not finish.");
+            task.GetAwaiter().GetResult();
+            restarted.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
+            var restartedRelease = Descendants(restarted).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
+            Require(requests == 2 && notifications == 1 && restartedRelease.Visible,
+                "Startup opt-in must check once and notify when a release is offered.");
+        }, new UpdateCheckService(client));
+    }
+
+    internal static void ClosingCancelsPendingUpdateCheck()
+    {
+        var started = 0;
+        var cancelled = 0;
+        using var client = UpdateCheckTests.CreatePendingCheckClient(
+            () => Interlocked.Increment(ref started), () => Interlocked.Increment(ref cancelled));
+        WithWindow((form, store, _, _) =>
+        {
+            var settings = store.Current.ToEditable();
+            settings.CheckForUpdatesOnStartup = true;
+            store.Save(settings);
+            var notifications = 0;
+            form.StartupUpdateAvailable += _ => notifications++;
+            var task = form.CheckForStartupUpdateAsync();
+            Require(started == 1 && !task.IsCompleted, "The update check should still be waiting for its response.");
+            form.Dispose();
+            Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return task.IsCompleted; }, 3000),
+                "Disposing the form must finish the pending update check.");
+            task.GetAwaiter().GetResult();
+            Require(cancelled == 1 && notifications == 0, "The pending request was not cancelled cleanly on close.");
+        }, new UpdateCheckService(client));
+    }
+
+    private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check,
+        UpdateCheckService? updateCheckService = null)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -813,7 +895,8 @@ internal static class AppearanceTests
                     var store = new UserSettingsStore(log, directory);
                     using var tracker = new ForegroundApplicationTracker();
                     using var controller = new GlobalInputController(log, store, tracker);
-                    using var form = new MainForm(log, controller, store, new AutoStartService(), tracker);
+                    using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,
+                        updateCheckService: updateCheckService);
                     form.Show();
                     Application.DoEvents();
                     try { check(form, store, log, directory); }

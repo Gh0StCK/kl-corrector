@@ -4884,6 +4884,13 @@ var tests = new (string Name, Action Run)[]
     ("Settings replacement reference fits the actual main window in both themes", AppearanceTests.ReplacementReferenceInMainWindow),
     ("Settings replacement framed fields keep accessible names and click focus", ReplacementsVisualTests.FramedInputsKeepNamesAndFocus),
     ("Settings visual reference reaches every page", AppearanceTests.ReferenceStyleReachesEveryPage),
+    ("Settings update check selects the newest eligible release", UpdateCheckTests.SelectsNewestEligibleRelease),
+    ("Settings update check handles stable and current versions", UpdateCheckTests.StableAndCurrentVersions),
+    ("Settings update check reports unavailable channels", UpdateCheckTests.UnavailableChannel),
+    ("Settings update installation verifies release files", UpdateCheckTests.VerifiesInstallerBeforeStaging),
+    ("Settings update check honors saved mode", AppearanceTests.UpdateModeIsSavedAndManualCheckUsesNoOptIn),
+    ("Settings update check times out safely", UpdateCheckTests.TreatsTimeoutAsUnavailable),
+    ("Settings update check cancels when the window is disposed", AppearanceTests.ClosingCancelsPendingUpdateCheck),
     ("Settings quick actions and secondary pages are reachable without saving", AppearanceTests.SettingsExposeQuickActionsWithoutSaving),
     ("Settings visual reference reaches auxiliary windows", AppearanceTests.ReferenceStyleReachesAuxiliaryWindows),
     ("Settings navigation reports section switch timing", AppearanceTests.ReportNavigationTiming),
@@ -4906,6 +4913,8 @@ var tests = new (string Name, Action Run)[]
     ("Settings theme reaches dialogs and keeps readable grids", AppearanceTests.ThemeReachesDialogsAndKeepsReadableGrids),
     ("Settings theme follows detached settings pages", AppearanceTests.ThemeFollowsDetachedPages),
     ("Settings theme keeps validation warnings readable", AppearanceTests.ThemeKeepsValidationReadable),
+    ("Settings application assembly uses the public executable name", () =>
+        Equal("KL-Corrector", typeof(MainForm).Assembly.GetName().Name ?? string.Empty)),
     ("Settings window initializes", () =>
     {
         var window = RunSta(() =>
@@ -4950,11 +4959,7 @@ var tests = new (string Name, Action Run)[]
             }
         });
 
-        True(
-            window.Text.StartsWith(
-                "KL Corrector",
-                StringComparison.Ordinal),
-            "settings window title");
+        Equal("KL Corrector — настройки", window.Text);
         GreaterOrEqualInt(window.Count, 1);
         True(
             window.ClientSize.Width >= 760 &&

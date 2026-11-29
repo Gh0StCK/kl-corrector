@@ -13,7 +13,7 @@ $qualityTests = Join-Path `
     "LanguageSwitcher.Tests\LanguageSwitcher.Tests.csproj"
 
 $runningWorkspaceApplications = @(
-    Get-Process -Name "LanguageSwitcher" -ErrorAction SilentlyContinue |
+    Get-Process -Name "KL-Corrector", "LanguageSwitcher" -ErrorAction SilentlyContinue |
         Where-Object {
             -not [string]::IsNullOrWhiteSpace($_.Path) -and
             [System.IO.Path]::GetFullPath($_.Path).StartsWith(
@@ -146,6 +146,28 @@ try {
         $qualitySourceFiles |
             Select-String -Pattern `
                 'System\.Net\.(?:Http|Sockets)|HttpClient|WebRequest|WebClient')
+
+    # Approve the reviewed request implementation, not every future use of this file.
+    # GitHub release metadata and signed assets only; no credentials or arbitrary redirects.
+    $approvedReleaseCheck = Join-Path $qualityRoot 'LanguageSwitcher\UpdateCheckService.cs'
+    if (Test-Path -LiteralPath $approvedReleaseCheck -PathType Leaf) {
+        $approvedReleaseCheckHash = '07F484B48C3AD7AF241CD1F4218766EAF69657D4A07EC7D2FFBD747B17702A16'
+        $releaseCheckSource = Get-Content -LiteralPath $approvedReleaseCheck -Raw -Encoding UTF8
+        $releaseCheckBytes = [Text.Encoding]::UTF8.GetBytes($releaseCheckSource.Replace("`r`n", "`n"))
+        $sourceHasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            $releaseCheckHash = [BitConverter]::ToString($sourceHasher.ComputeHash($releaseCheckBytes)).Replace('-', '')
+        }
+        finally {
+            $sourceHasher.Dispose()
+        }
+        if ($releaseCheckHash -ne $approvedReleaseCheckHash) {
+            throw 'The approved GitHub release check changed. Review its network behavior before updating its fingerprint.'
+        }
+        $qualityNetworkApis = @(
+            $qualityNetworkApis | Where-Object { $_.Path -ne $approvedReleaseCheck })
+    }
+
     if ($qualityNetworkApis.Count -gt 0) {
         $qualityNetworkApis | ForEach-Object { Write-Host $_ }
         throw "Network APIs were found in the local-only application."

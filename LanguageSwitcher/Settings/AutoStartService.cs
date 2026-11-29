@@ -11,7 +11,7 @@ public sealed class AutoStartService
 {
     private const string RunKeyPath =
         @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string ValueName = "LanguageSwitcher";
+    private const string ValueName = "KL Corrector";
 
     public bool IsEnabled()
     {

@@ -6,7 +6,7 @@
       "type": "coreclr",
       "request": "launch",
       "preLaunchTask": "build",
-      "program": "${workspaceFolder}/LanguageSwitcher/bin/Debug/net10.0-windows10.0.19041.0/win-x64/LanguageSwitcher.exe",
+      "program": "${workspaceFolder}/LanguageSwitcher/bin/Debug/net10.0-windows10.0.19041.0/win-x64/KL-Corrector.exe",
       "cwd": "${workspaceFolder}/LanguageSwitcher",
       "stopAtEntry": false
     }

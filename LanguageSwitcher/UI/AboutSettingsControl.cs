@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using LanguageSwitcher.Diagnostics;
 
 namespace LanguageSwitcher.UI;
@@ -5,6 +6,12 @@ namespace LanguageSwitcher.UI;
 internal sealed class AboutSettingsControl : UserControl
 {
     private readonly Image _applicationImage;
+    private readonly RadioButton _manualUpdates = new() { Text = "Вручную", AutoSize = true, Checked = true };
+    private readonly RadioButton _startupUpdates = new() { Text = "Уведомлять при запуске", AutoSize = true };
+    private readonly SettingsButton _checkUpdate = new("Проверить сейчас", glyph: DialogGlyphs.Refresh);
+    private readonly SettingsButton _openRelease = new("Открыть выпуск") { Visible = false };
+    private readonly SettingsButton _installUpdate = new("Скачать и установить…", primary: true) { Visible = false };
+    private readonly Label _updateStatus = CreateInformationLabel("Проверка ещё не выполнялась.");
 
     public AboutSettingsControl()
     {
@@ -67,14 +74,14 @@ internal sealed class AboutSettingsControl : UserControl
                    "в неправильной русской или английской раскладке.",
             Margin = new Padding(0, 0, 0, UiSpacing.Normal)
         });
-        var version = new SettingsCard("Информация о версии", glyph: DialogGlyphs.List);
+        var version = new SettingsCard("Информация о версии", glyph: DialogGlyphs.List, spacious: false);
         version.Controls.Add(CreateInformationLabel(
             $"Версия: {AppVersionInfo.ProductVersion}"));
         version.Controls.Add(CreateInformationLabel(
             $"Сборка: {AppVersionInfo.BuildLabel}"));
         version.Controls.Add(CreateInformationLabel(
             "Статус: тестовая версия"));
-        var privacy = new SettingsCard("Конфиденциальность", glyph: DialogGlyphs.Shield)
+        var privacy = new SettingsCard("Конфиденциальность", glyph: DialogGlyphs.Shield, spacious: false)
         {
             BackColor = UiColors.SuccessSurface
         };
@@ -94,14 +101,17 @@ internal sealed class AboutSettingsControl : UserControl
             AutoSize = false,
             Dock = DockStyle.Top,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Margin = Padding.Empty
         };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var banner = SettingsCard.Wrap(layout);
         banner.BackColor = UiColors.InformationSurface;
+        banner.Padding = new Padding(UiSpacing.Information);
+        banner.Margin = new Padding(0, 0, 0, UiSpacing.Small);
         page.Controls.Add(banner);
         var details = new Panel
         {
@@ -138,9 +148,50 @@ internal sealed class AboutSettingsControl : UserControl
             finally { arranging = false; }
         };
         page.Controls.Add(details);
+        var updates = new SettingsCard("Обновления", glyph: DialogGlyphs.Refresh, spacious: false)
+        {
+            Margin = new Padding(0, UiSpacing.Small, 0, 0)
+        };
+        updates.Controls.Add(CreateUpdateRow(_manualUpdates, _startupUpdates));
+        var explanation = CreateInformationLabel("Установка из программы доступна для проверяемых выпусков.");
+        explanation.Dock = DockStyle.Top;
+        explanation.ForeColor = UiColors.SecondaryText;
+        updates.Controls.Add(explanation);
+        _updateStatus.Anchor = AnchorStyles.Left;
+        updates.Controls.Add(CreateUpdateRow(_checkUpdate, _openRelease, _installUpdate, _updateStatus));
+        page.Controls.Add(updates);
+
+        _startupUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
+        _checkUpdate.Click += (_, _) => UpdateCheckRequested?.Invoke();
+        _openRelease.Click += (_, _) => ReleasePageRequested?.Invoke();
+        _installUpdate.Click += (_, _) => InstallUpdateRequested?.Invoke();
         UiControlFactory.FillScrollablePage(this, page, minimumHeight: 0,
             minimumContentHeight: () => banner.Height + banner.Margin.Vertical +
-                details.Height + details.Margin.Vertical);
+                details.Height + details.Margin.Vertical + updates.Height + updates.Margin.Vertical);
+    }
+
+    internal event Action? UpdateModeChanged;
+    internal event Action? UpdateCheckRequested;
+    internal event Action? ReleasePageRequested;
+    internal event Action? InstallUpdateRequested;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool CheckForUpdatesOnStartup
+    {
+        get => _startupUpdates.Checked;
+        set
+        {
+            if (value) _startupUpdates.Checked = true;
+            else _manualUpdates.Checked = true;
+        }
+    }
+
+    internal void ShowUpdateStatus(string text, bool checking = false, bool hasRelease = false, bool canInstall = false)
+    {
+        _updateStatus.Text = text;
+        _checkUpdate.Enabled = !checking;
+        _openRelease.Visible = hasRelease;
+        _installUpdate.Visible = canInstall;
     }
 
     protected override void Dispose(bool disposing)
@@ -160,4 +211,17 @@ internal sealed class AboutSettingsControl : UserControl
             Text = text,
             Margin = new Padding(0, 0, 0, 4)
         };
+
+    private static FlowLayoutPanel CreateUpdateRow(params Control[] controls)
+    {
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
+            Margin = Padding.Empty
+        };
+        row.Controls.AddRange(controls);
+        return row;
+    }
 }

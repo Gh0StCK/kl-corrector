@@ -245,7 +245,8 @@ public sealed class UserSettingsStore
                     settings.PlayBlockedHotkeySound,
                 enableShortPhraseCorrection:
                     settings.EnableShortPhraseCorrection,
-                useDarkTheme: settings.UseDarkTheme),
+                useDarkTheme: settings.UseDarkTheme,
+                checkForUpdatesOnStartup: settings.CheckForUpdatesOnStartup),
             _ => throw new InvalidDataException(
                 $"Версия настроек {settings.SchemaVersion} не поддерживается.")
         };

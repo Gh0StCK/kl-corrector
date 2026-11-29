@@ -8,6 +8,7 @@ using LanguageSwitcher.Personalization;
 using LanguageSwitcher.Settings;
 using LanguageSwitcher.Statistics;
 using LanguageSwitcher.UI;
+using LanguageSwitcher.Updates;
 
 namespace LanguageSwitcher;
 
@@ -25,6 +26,11 @@ public sealed class MainForm : Form
     private readonly UsageStatisticsStore _usageStatisticsStore;
     private readonly bool _ownsUsageStatisticsStore;
     private readonly string _crashReportDirectory;
+    private readonly UpdateCheckService _updateCheckService;
+    private CancellationTokenSource? _updateCheckCancellation = new();
+    private UpdateCheckResult _availableUpdate;
+    private bool _checkingForUpdates;
+    private bool _startupUpdateCheckStarted;
 
     private readonly HeaderPanel _header = new();
     private readonly GeneralSettingsControl _generalSettings = new();
@@ -66,7 +72,8 @@ public sealed class MainForm : Form
         AutoStartService autoStartService,
         ForegroundApplicationTracker applicationTracker,
         UsageStatisticsStore? usageStatisticsStore = null,
-        string? crashReportDirectory = null)
+        string? crashReportDirectory = null,
+        UpdateCheckService? updateCheckService = null)
     {
         _diagnosticLog = diagnosticLog
             ?? throw new ArgumentNullException(nameof(diagnosticLog));
@@ -85,10 +92,9 @@ public sealed class MainForm : Form
         _crashReportDirectory = crashReportDirectory ?? Path.Combine(
             _settingsStore.SettingsDirectory,
             "crashes");
+        _updateCheckService = updateCheckService ?? UpdateCheckService.Default;
 
-        Text =
-            $"KL Corrector — настройки " +
-            $"[{AppVersionInfo.BuildLabel}]";
+        Text = "KL Corrector — настройки";
         Icon = AppIconProvider.ForWindow;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1050, 720);
@@ -112,6 +118,8 @@ public sealed class MainForm : Form
 
     public event Action? HiddenToTray;
     internal event Action? PauseToggleRequested;
+    internal event Action<string>? StartupUpdateAvailable;
+    internal event Func<VerifiedUpdateInstaller, bool>? VerifiedUpdateReady;
 
     internal event Action<ForegroundApplicationIdentity,
         UnverifiedInputChoice>? UnverifiedInputChoiceCompleted;
@@ -144,6 +152,99 @@ public sealed class MainForm : Form
         BringToFront();
     }
 
+    internal void ShowUpdateSettings()
+    {
+        ShowFromTray();
+        _navigation.SelectPage(_aboutSettings);
+    }
+
+    internal Task CheckForStartupUpdateAsync()
+    {
+        if (_startupUpdateCheckStarted || !_settingsStore.Current.CheckForUpdatesOnStartup)
+            return Task.CompletedTask;
+        _startupUpdateCheckStarted = true;
+        return CheckForUpdatesAsync(startup: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool startup)
+    {
+        if (_checkingForUpdates || _updateCheckCancellation is null || IsDisposed || Disposing) return;
+
+        var cancellationToken = _updateCheckCancellation.Token;
+        _checkingForUpdates = true;
+        _availableUpdate = default;
+        _aboutSettings.ShowUpdateStatus("Проверяем обновления…", checking: true);
+        try
+        {
+            var result = await _updateCheckService.CheckAsync(AppVersionInfo.ProductVersion, cancellationToken);
+            if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing) return;
+
+            _availableUpdate = result;
+            ShowUpdateStatus(result.Status switch
+            {
+                UpdateCheckStatus.Available => $"Доступна версия {result.Version}.",
+                UpdateCheckStatus.Current => "Подходящих новых выпусков нет.",
+                _ => "Канал обновлений недоступен. Попробуйте позже."
+            });
+            if (startup && result.Version is { } version && _settingsStore.Current.CheckForUpdatesOnStartup)
+                StartupUpdateAvailable?.Invoke(version);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        finally { _checkingForUpdates = false; }
+    }
+
+    private void OpenUpdateReleasePage()
+    {
+        if (_availableUpdate.ReleasePage is not { } page) return;
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ShowUpdateStatus("Не удалось открыть страницу выпуска.");
+        }
+    }
+
+    private void ShowUpdateStatus(string message) => _aboutSettings.ShowUpdateStatus(message,
+        hasRelease: _availableUpdate.ReleasePage is not null, canInstall: _updateCheckService.CanInstall(_availableUpdate));
+
+    private async Task InstallAvailableUpdateAsync()
+    {
+        var release = _availableUpdate;
+        if (_checkingForUpdates || _updateCheckCancellation is null || !_updateCheckService.CanInstall(release) ||
+            release.Download is not { } asset || VerifiedUpdateReady is null) return;
+        var size = asset.InstallerBytes / (1024d * 1024d);
+        if (MessageBox.Show(this,
+            $"Скачать с GitHub и установить версию {release.Version} (около {size:0.0} МБ)?\n" +
+            $"KL-Corrector-{release.Version}-win-x64-setup.exe будет сохранён во временную папку. " +
+            "После проверки KL Corrector закроется и откроется установщик.", "Обновление KL Corrector",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+        if (_updateCheckCancellation is null || IsDisposed || Disposing) return;
+        var token = _updateCheckCancellation.Token;
+        _checkingForUpdates = true;
+        _aboutSettings.ShowUpdateStatus("Скачиваем и проверяем установщик…", checking: true);
+        VerifiedUpdateInstaller? installer = null;
+        try
+        {
+            installer = await _updateCheckService.DownloadAsync(release, token);
+            if (token.IsCancellationRequested || IsDisposed || Disposing) return;
+            if (installer is null)
+                ShowUpdateStatus("Не удалось скачать или проверить установщик. Ничего не запущено.");
+            else if (VerifiedUpdateReady?.Invoke(installer) != true)
+                ShowUpdateStatus("Установка отменена.");
+            else
+                installer = null; // Ownership transferred to the application context.
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            installer?.Dispose();
+            _checkingForUpdates = false;
+        }
+    }
+
     public bool PrepareForApplicationExit()
     {
         if (!ResolveUnsavedChanges(
@@ -155,6 +256,7 @@ public sealed class MainForm : Form
         _allowApplicationExit = true;
         return true;
     }
+
 
     public void SetAutomaticCorrectionsEnabled(bool enabled) =>
         _globalInputController.AutomaticCorrectionsEnabled = enabled;
@@ -359,9 +461,13 @@ public sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && _ownsUsageStatisticsStore)
+        if (disposing)
         {
-            _usageStatisticsStore.Dispose();
+            var cancellation = _updateCheckCancellation;
+            _updateCheckCancellation = null;
+            cancellation?.Cancel();
+            cancellation?.Dispose();
+            if (_ownsUsageStatisticsStore) _usageStatisticsStore.Dispose();
         }
 
         base.Dispose(disposing);
@@ -424,6 +530,7 @@ public sealed class MainForm : Form
             EnableShortPhraseCorrection =
                 _generalSettings.EnableShortPhraseCorrection,
             UseDarkTheme = _generalSettings.UseDarkTheme,
+            CheckForUpdatesOnStartup = _aboutSettings.CheckForUpdatesOnStartup,
             ApplicationProfiles = profiles,
             UnverifiedInputApplications =
                 unverifiedInputApplications,
@@ -531,6 +638,10 @@ public sealed class MainForm : Form
         _exceptionsSettings.Changed += MarkDirty;
         _replacementsSettings.Changed += MarkDirty;
         _hotkeysSettings.Changed += MarkDirty;
+        _aboutSettings.UpdateModeChanged += MarkDirty;
+        _aboutSettings.UpdateCheckRequested += async () => await CheckForUpdatesAsync(startup: false);
+        _aboutSettings.ReleasePageRequested += OpenUpdateReleasePage;
+        _aboutSettings.InstallUpdateRequested += async () => await InstallAvailableUpdateAsync();
 
         _footer.ImportRequested += ImportSettings;
         _footer.ExportRequested += ExportSettings;
@@ -565,6 +676,7 @@ public sealed class MainForm : Form
                 settings.EnableShortPhraseCorrection,
                 settings.UseDarkTheme);
             UiAppearance.SetDarkTheme(settings.UseDarkTheme);
+            _aboutSettings.CheckForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
             UiAppearance.Apply(this);
             SetPersonalizationStatus(
                 _learningSignalStore.Current);

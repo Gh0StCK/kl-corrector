@@ -8,9 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>LanguageSwitcher</RootNamespace>
-    <AssemblyName>LanguageSwitcher</AssemblyName>
+    <AssemblyName>KL-Corrector</AssemblyName>
     <AssemblyTitle>KL Corrector</AssemblyTitle>
-    <Version>0.9.0-beta.1</Version>
+    <Version>0.9.0-beta.2</Version>
     <Product>KL Corrector</Product>
     <Description>Локальное исправление русской и английской раскладок.</Description>
     <BuildTimestamp>$([System.DateTime]::Now.ToString('yyyyMMdd-HHmmss'))</BuildTimestamp>
@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LanguageSwitcher.Core\LanguageSwitcher.Core.csproj" />
+    <AssemblyMetadata Include="KLUpdatePublicKey" Value="$(KLUpdatePublicKey)" Condition="'$(KLUpdatePublicKey)' != ''" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(EnableBetaDiagnostics)' != 'true'">
