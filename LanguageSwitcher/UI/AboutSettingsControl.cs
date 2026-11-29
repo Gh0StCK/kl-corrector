@@ -8,9 +8,9 @@ internal sealed class AboutSettingsControl : UserControl
     private readonly Image _applicationImage;
     private readonly RadioButton _manualUpdates = new() { Text = "Вручную", AutoSize = true, Checked = true };
     private readonly RadioButton _startupUpdates = new() { Text = "Уведомлять при запуске", AutoSize = true };
+    private readonly RadioButton _automaticUpdates = new() { Text = "Обновлять автоматически", AutoSize = true };
     private readonly SettingsButton _checkUpdate = new("Проверить сейчас", glyph: DialogGlyphs.Refresh);
     private readonly SettingsButton _openRelease = new("Открыть выпуск") { Visible = false };
-    private readonly SettingsButton _installUpdate = new("Скачать и установить…", primary: true) { Visible = false };
     private readonly Label _updateStatus = CreateInformationLabel("Проверка ещё не выполнялась.");
 
     public AboutSettingsControl()
@@ -152,19 +152,19 @@ internal sealed class AboutSettingsControl : UserControl
         {
             Margin = new Padding(0, UiSpacing.Small, 0, 0)
         };
-        updates.Controls.Add(CreateUpdateRow(_manualUpdates, _startupUpdates));
-        var explanation = CreateInformationLabel("Установка из программы доступна для проверяемых выпусков.");
+        updates.Controls.Add(CreateUpdateRow(_manualUpdates, _startupUpdates, _automaticUpdates));
+        var explanation = CreateInformationLabel("«Проверить сейчас» ищет и запускает обновление. В автоматическом режиме — без подтверждения.");
         explanation.Dock = DockStyle.Top;
         explanation.ForeColor = UiColors.SecondaryText;
         updates.Controls.Add(explanation);
         _updateStatus.Anchor = AnchorStyles.Left;
-        updates.Controls.Add(CreateUpdateRow(_checkUpdate, _openRelease, _installUpdate, _updateStatus));
+        updates.Controls.Add(CreateUpdateRow(_checkUpdate, _openRelease, _updateStatus));
         page.Controls.Add(updates);
 
         _startupUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
+        _automaticUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
         _checkUpdate.Click += (_, _) => UpdateCheckRequested?.Invoke();
         _openRelease.Click += (_, _) => ReleasePageRequested?.Invoke();
-        _installUpdate.Click += (_, _) => InstallUpdateRequested?.Invoke();
         UiControlFactory.FillScrollablePage(this, page, minimumHeight: 0,
             minimumContentHeight: () => banner.Height + banner.Margin.Vertical +
                 details.Height + details.Margin.Vertical + updates.Height + updates.Margin.Vertical);
@@ -173,25 +173,26 @@ internal sealed class AboutSettingsControl : UserControl
     internal event Action? UpdateModeChanged;
     internal event Action? UpdateCheckRequested;
     internal event Action? ReleasePageRequested;
-    internal event Action? InstallUpdateRequested;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal bool CheckForUpdatesOnStartup
+    internal bool CheckForUpdatesOnStartup => _startupUpdates.Checked || _automaticUpdates.Checked;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool AutoInstallUpdates => _automaticUpdates.Checked;
+
+    internal void LoadUpdateMode(bool startup, bool automatic, bool supportsAutomatic)
     {
-        get => _startupUpdates.Checked;
-        set
-        {
-            if (value) _startupUpdates.Checked = true;
-            else _manualUpdates.Checked = true;
-        }
+        _automaticUpdates.Enabled = supportsAutomatic;
+        if (automatic) _automaticUpdates.Checked = true;
+        else if (startup) _startupUpdates.Checked = true;
+        else _manualUpdates.Checked = true;
     }
 
-    internal void ShowUpdateStatus(string text, bool checking = false, bool hasRelease = false, bool canInstall = false)
+    internal void ShowUpdateStatus(string text, bool checking = false, bool hasRelease = false)
     {
         _updateStatus.Text = text;
         _checkUpdate.Enabled = !checking;
         _openRelease.Visible = hasRelease;
-        _installUpdate.Visible = canInstall;
     }
 
     protected override void Dispose(bool disposing)

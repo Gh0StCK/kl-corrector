@@ -112,6 +112,16 @@ internal sealed class ReplacementsSettingsControl : UserControl
         _sourceInput.SelectAll();
     }
 
+    internal bool HasPendingDraft()
+    {
+        if (_grid.SelectedRows.Count == 0)
+            return _sourceInput.TextLength != 0 || _replacementInput.TextLength != 0;
+
+        var row = _grid.SelectedRows[0];
+        return _sourceInput.Text != (Convert.ToString(row.Cells[0].Value) ?? string.Empty) ||
+            _replacementInput.Text != (Convert.ToString(row.Cells[1].Value) ?? string.Empty);
+    }
+
     public void LoadRules(IEnumerable<UserCorrectionRule> rules)
     {
         _loading = true;

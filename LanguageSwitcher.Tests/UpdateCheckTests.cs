@@ -9,56 +9,86 @@ namespace LanguageSwitcher.Tests;
 
 internal static class UpdateCheckTests
 {
-    internal static void VerifiesInstallerBeforeStaging()
+    internal static void ReadsPublicReleaseFeedWithoutApiQuota()
+    {
+        using var client = new HttpClient(new AssetResponse(request =>
+            request.RequestUri?.AbsoluteUri == "https://github.com/Gh0StCK/kl-corrector/releases.atom"
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <entry><link rel="alternate" href="https://github.com/Gh0StCK/kl-corrector/releases/tag/v0.9.0-beta.10"/></entry>
+                          <entry><link rel="alternate" href="https://github.com/Gh0StCK/kl-corrector-fake/releases/tag/v99.0.0"/></entry>
+                        </feed>
+                        """)
+                }
+                : new HttpResponseMessage(HttpStatusCode.Forbidden)));
+        var result = new UpdateCheckService(client).CheckAsync("0.9.0-beta.3").GetAwaiter().GetResult();
+        Require(result is { Status: UpdateCheckStatus.Available, Version: "0.9.0-beta.10" },
+            "The public feed must find a newer beta without using the rate-limited API.");
+    }
+
+    internal static void VerifiesInstallerBeforeStaging() => VerifyInstaller(requireSilent: false);
+
+    internal static void VerifiesSilentProtocol() => VerifyInstaller(requireSilent: true);
+
+    internal static void AutomaticLaunchArguments()
+    {
+        const string directory = @"D:\Sample folder\KL Corrector";
+        var args = VerifiedUpdateInstaller.CreateStartInfo(@"D:\temp\setup.exe", directory, 1234).ArgumentList;
+        Require(args.SequenceEqual(new[]
+        {
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS",
+            "/SP-", "/KLCUPDATE=1", "/KLCOLDPID=1234", "/DIR=" + directory
+        }), "Automatic update must be quiet, stay in the current directory, not close other apps or reboot the system.");
+        Require(VerifiedUpdateInstaller.CreateStartInfo(@"D:\temp\setup.exe", null, 1234).ArgumentList.Count == 0,
+            "Manual update must keep the installer visible.");
+    }
+
+    private static void VerifyInstaller(bool requireSilent)
     {
         using var key = RSA.Create(3072);
         var trustedKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         byte[] installer = [1, 2, 3];
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        foreach (var (tamper, redirect, protocol) in new[]
         {
-            Version = "9.9.9",
-            Installer = "KL-Corrector-9.9.9-win-x64-setup.exe",
-            Size = installer.Length,
-            Sha256 = Convert.ToHexString(SHA256.HashData(installer))
-        });
-        var signature = key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        foreach (var (tamper, redirect) in new[] { (0, false), (1, false), (2, false), (0, true) })
+            (0, false, 1), (1, false, 1), (2, false, 1), (3, false, 1), (4, false, 1), (5, false, 1),
+            (0, true, 1), (0, false, 0), (0, false, 2)
+        })
         {
             var downloaded = false;
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Version = tamper == 5 ? "9.9.8" : "9.9.9",
+                Installer = "KL-Corrector-9.9.9-win-x64-setup.exe",
+                Size = tamper == 4 ? 129 * 1024 * 1024 : tamper == 3 ? 4 : installer.Length,
+                Sha256 = Convert.ToHexString(SHA256.HashData(installer)),
+                SilentUpdateProtocol = protocol
+            });
+            var signature = key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             var manifest = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 Payload = payload,
                 Signature = tamper == 1 ? new byte[signature.Length] : signature
             });
-            var releases = JsonSerializer.Serialize(new[]
-            {
-                new
-                {
-                    tag_name = "v9.9.9",
-                    draft = false,
-                    prerelease = false,
-                    assets = new[]
-                    {
-                        new { id = 1, name = "KL-Corrector-update.json", state = "uploaded", size = manifest.Length },
-                        new { id = 2, name = "KL-Corrector-9.9.9-win-x64-setup.exe", state = "uploaded", size = installer.Length }
-                    }
-                }
-            });
             using var client = new HttpClient(new AssetResponse(request =>
             {
                 Require(request.Headers.Authorization is null && request.Method == HttpMethod.Get,
                     "Only unauthenticated GETs are allowed.");
-                const string prefix = "https://api.github.com/repos/Gh0StCK/kl-corrector/releases/assets/";
                 return request.RequestUri?.AbsoluteUri switch
                 {
-                    "https://api.github.com/repos/Gh0StCK/kl-corrector/releases?per_page=30" =>
-                        new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(releases) },
-                    prefix + "1" when redirect => new HttpResponseMessage(HttpStatusCode.Found)
+                    FeedUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Feed("v9.9.9")) },
+                    ManifestUrl when redirect => new HttpResponseMessage(HttpStatusCode.Found)
                     {
                         Headers = { Location = new Uri("https://untrusted.invalid/update") }
                     },
-                    prefix + "1" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) },
-                    prefix + "2" => InstallerResponse(),
+                    ManifestUrl => new HttpResponseMessage(HttpStatusCode.Found)
+                    {
+                        Headers = { Location = new Uri("https://release-assets.githubusercontent.com/mock-manifest") }
+                    },
+                    "https://release-assets.githubusercontent.com/mock-manifest" =>
+                        new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) },
+                    InstallerUrl => InstallerResponse(),
                     _ => throw new InvalidOperationException("An unexpected address was contacted.")
                 };
             }));
@@ -66,9 +96,12 @@ internal static class UpdateCheckTests
             var release = service.CheckAsync("0.9.0-beta.1").GetAwaiter().GetResult();
             Require(service.CanInstall(release) && !new UpdateCheckService(client).CanInstall(release),
                 "The paired release assets are usable only when a trusted public key is configured.");
-            using var staged = service.DownloadAsync(release, default).GetAwaiter().GetResult();
-            Require((staged is not null) == (tamper == 0 && !redirect), "Only a verified original installer may be staged.");
-            Require(downloaded == (tamper != 1 && !redirect), "The installer must not be fetched before the signature is verified.");
+            using var staged = service.DownloadAsync(release, default, requireSilent).GetAwaiter().GetResult();
+            var allowsPackage = !requireSilent || protocol == 1;
+            Require((staged is not null) == (tamper == 0 && !redirect && allowsPackage),
+                "Only a verified original installer with the required protocol may be staged.");
+            Require(downloaded == (tamper is 0 or 2 or 3 && !redirect && allowsPackage),
+                "The installer must not be fetched before verifying the signature and protocol.");
             if (staged is not null)
             {
                 var path = staged.StagedPath;
@@ -95,19 +128,42 @@ internal static class UpdateCheckTests
             Task.FromResult(respond(request));
     }
 
+    internal static HttpClient CreateSilentReleaseClient(RSA key, Action assetRequested)
+    {
+        byte[] installer = [5, 6, 7];
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Version = "9.9.9",
+            Installer = "KL-Corrector-9.9.9-win-x64-setup.exe",
+            Size = installer.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(installer)),
+            SilentUpdateProtocol = 1
+        });
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Payload = payload,
+            Signature = key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+        });
+        return new HttpClient(new AssetResponse(request =>
+        {
+            if (request.RequestUri?.AbsoluteUri == FeedUrl)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Feed("v9.9.9")) };
+
+            var blob = request.RequestUri?.AbsoluteUri switch
+            {
+                ManifestUrl => manifest,
+                InstallerUrl => installer,
+                _ => throw new InvalidOperationException("Unexpected release file request.")
+            };
+            assetRequested();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(blob) };
+        }));
+    }
+
     internal static void SelectsNewestEligibleRelease()
     {
-        using var client = new HttpClient(new ReleaseResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new[]
-        {
-            Release("0.9.0-beta.9", beta: true),
-            Release("v0.9.0-beta.10", beta: true),
-            Release("v3.0.0", draft: true),
-            Release("v2.0.0", assetState: "new"),
-            Release("v1.0.0", assetName: "other.exe"),
-            Release("v09.0.0"),
-            Release("v8.0.0-beta.2"),
-            Release("v7.0.0", assetSize: 0)
-        })));
+        using var client = new HttpClient(new ReleaseResponse(HttpStatusCode.OK,
+            Feed("0.9.0-beta.9", "v0.9.0-beta.10", "v09.0.0", "v8.0.0-rc.2", "vv7.0.0", "v5.0.0?invalid")));
         var result = new UpdateCheckService(client).CheckAsync("0.9.0-beta.2").GetAwaiter().GetResult();
         Require(result.Status == UpdateCheckStatus.Available && result.Version == "0.9.0-beta.10",
             "Select the newest eligible beta by version, not date or text order.");
@@ -117,18 +173,27 @@ internal static class UpdateCheckTests
 
     internal static void StableAndCurrentVersions()
     {
-        using var client = new HttpClient(new ReleaseResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new[]
-        {
-            Release("v5.0.0-beta.1", beta: true), Release("v0.9.0"), Release("v0.8.0")
-        })));
+        using var client = new HttpClient(new ReleaseResponse(HttpStatusCode.OK, Feed("v5.0.0-beta.1", "v0.9.0", "v0.8.0")));
         var service = new UpdateCheckService(client);
         Require(service.CheckAsync("0.9.0").GetAwaiter().GetResult().Status == UpdateCheckStatus.Current,
             "Stable builds must not offer betas or equal/older versions.");
 
         using var stableClient = new HttpClient(new ReleaseResponse(HttpStatusCode.OK,
-            JsonSerializer.Serialize(new[] { Release("v0.9.0") })));
+            Feed("v0.9.0")));
         Require(new UpdateCheckService(stableClient).CheckAsync("0.9.0-beta.10").GetAwaiter().GetResult().Version == "0.9.0",
             "A stable release must supersede a beta with the same base version.");
+
+        using var unreleasedClient = new HttpClient(new AssetResponse(request => request.RequestUri?.AbsoluteUri switch
+        {
+            FeedUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Feed("v9.9.9", "v1.1.0")) },
+            "https://github.com/Gh0StCK/kl-corrector/releases/latest" => new HttpResponseMessage(HttpStatusCode.Found)
+            {
+                Headers = { Location = new Uri("/Gh0StCK/kl-corrector/releases/tag/v1.1.0", UriKind.Relative) }
+            },
+            _ => throw new InvalidOperationException("Unexpected GitHub request.")
+        }));
+        Require(new UpdateCheckService(unreleasedClient).CheckAsync("1.0.0").GetAwaiter().GetResult().Version == "1.1.0",
+            "A stable build must use the GitHub-designated stable release, not a higher-numbered prerelease tag.");
     }
 
     internal static void UnavailableChannel()
@@ -136,9 +201,9 @@ internal static class UpdateCheckTests
         foreach (var (status, body) in new[]
         {
             (HttpStatusCode.NotFound, "{}"), (HttpStatusCode.Forbidden, "{}"),
-            (HttpStatusCode.TooManyRequests, "{}"), (HttpStatusCode.OK, "not JSON"),
-            (HttpStatusCode.OK, "{}"), (HttpStatusCode.OK, "[{}]"),
-            (HttpStatusCode.OK, "[{\"tag_name\":\"\\uD800\",\"draft\":false,\"prerelease\":false,\"assets\":[]}]")
+            (HttpStatusCode.TooManyRequests, "{}"), (HttpStatusCode.OK, "not XML"),
+            (HttpStatusCode.OK, "<feed/>"), (HttpStatusCode.OK, "<html/>"),
+            (HttpStatusCode.OK, "<!DOCTYPE feed [<!ELEMENT feed ANY>]><feed xmlns=\"http://www.w3.org/2005/Atom\"/>")
         })
         {
             using var client = new HttpClient(new ReleaseResponse(status, body));
@@ -149,7 +214,7 @@ internal static class UpdateCheckTests
     }
 
     internal static HttpClient CreateCheckClient(Action requested) => new(new ReleaseResponse(
-        HttpStatusCode.OK, JsonSerializer.Serialize(new[] { Release("v9.9.9") }), requested));
+        HttpStatusCode.OK, Feed("v9.9.9"), requested));
 
     internal static HttpClient CreatePendingCheckClient(Action started, Action cancelled) =>
         new(new PendingResponse(started, cancelled));
@@ -164,19 +229,13 @@ internal static class UpdateCheckTests
             "A timed-out request must leave the channel unavailable and offer no link.");
     }
 
-    private static object Release(string tag, bool beta = false, bool draft = false,
-        string? assetName = null, string assetState = "uploaded", int assetSize = 1234) =>
-        new
-        {
-            tag_name = tag,
-            draft,
-            prerelease = beta,
-            html_url = "https://untrusted.invalid/release.exe",
-            assets = new[]
-            {
-                new { name = assetName ?? $"KL-Corrector-{tag.TrimStart('v')}-win-x64-setup.exe", state = assetState, size = assetSize }
-            }
-        };
+    private const string FeedUrl = "https://github.com/Gh0StCK/kl-corrector/releases.atom";
+    private const string ManifestUrl = "https://github.com/Gh0StCK/kl-corrector/releases/download/v9.9.9/KL-Corrector-update.json";
+    private const string InstallerUrl = "https://github.com/Gh0StCK/kl-corrector/releases/download/v9.9.9/KL-Corrector-9.9.9-win-x64-setup.exe";
+
+    private static string Feed(params string[] tags) =>
+        "<feed xmlns=\"http://www.w3.org/2005/Atom\">" + string.Concat(tags.Select(tag =>
+            $"<entry><link rel=\"alternate\" href=\"https://github.com/Gh0StCK/kl-corrector/releases/tag/{tag}\"/></entry>")) + "</feed>";
 
     private static void Require(bool condition, string message)
     {
@@ -187,8 +246,7 @@ internal static class UpdateCheckTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Require(request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri ==
-                "https://api.github.com/repos/Gh0StCK/kl-corrector/releases?per_page=30",
+            Require(request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri == FeedUrl,
                 "Only the designated GitHub Releases endpoint may be contacted.");
             Require(request.Headers.Authorization is null, "No account credentials should be sent.");
             requested?.Invoke();

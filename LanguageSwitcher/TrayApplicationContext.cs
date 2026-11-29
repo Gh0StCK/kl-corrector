@@ -61,7 +61,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private UnverifiedInputContext? _accessNotificationContext;
 
     internal TrayApplicationContext(
-        CrashReportCollector crashReportCollector)
+        CrashReportCollector crashReportCollector,
+        bool skipAutomaticUpdate = false)
     {
         _crashReportCollector = crashReportCollector
             ?? throw new ArgumentNullException(
@@ -117,7 +118,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 CheckPendingAccessReminders();
                 ShowPendingPersonalizationSuggestion();
-                _ = _mainForm.CheckForStartupUpdateAsync();
+                _ = _mainForm.CheckForStartupUpdateAsync(skipAutomaticUpdate);
             });
         }
     }
@@ -941,7 +942,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private bool InstallVerifiedUpdate(Updates.VerifiedUpdateInstaller installer)
     {
-        if (_exitRequested || !_mainForm.PrepareForApplicationExit()) return false;
+        if (_exitRequested || !(installer.IsAutomatic ? _mainForm.PrepareForAutomaticUpdate() : _mainForm.PrepareForApplicationExit()))
+            return false;
 
         _exitRequested = true;
         _pendingInstaller = installer;

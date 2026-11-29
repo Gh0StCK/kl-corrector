@@ -70,6 +70,7 @@ public sealed class LanguageSwitcherSettings
 
     public bool UseDarkTheme { get; set; }
     public bool CheckForUpdatesOnStartup { get; set; }
+    public bool AutoInstallUpdates { get; set; }
 
     public List<ApplicationProfile> ApplicationProfiles { get; set; } = [];
 
@@ -111,7 +112,8 @@ public sealed class LanguageSwitcherSettingsSnapshot
         bool playBlockedHotkeySound = true,
         bool enableShortPhraseCorrection = true,
         bool useDarkTheme = false,
-        bool checkForUpdatesOnStartup = false)
+        bool checkForUpdatesOnStartup = false,
+        bool autoInstallUpdates = false)
     {
         if (!Enum.IsDefined(defaultMode))
         {
@@ -127,7 +129,8 @@ public sealed class LanguageSwitcherSettingsSnapshot
         PlayBlockedHotkeySound = playBlockedHotkeySound;
         EnableShortPhraseCorrection = enableShortPhraseCorrection;
         UseDarkTheme = useDarkTheme;
-        CheckForUpdatesOnStartup = checkForUpdatesOnStartup;
+        CheckForUpdatesOnStartup = checkForUpdatesOnStartup || autoInstallUpdates;
+        AutoInstallUpdates = autoInstallUpdates;
 
         foreach (var application in excludedApplications ?? [])
         {
@@ -221,6 +224,7 @@ public sealed class LanguageSwitcherSettingsSnapshot
 
     public bool UseDarkTheme { get; }
     public bool CheckForUpdatesOnStartup { get; }
+    public bool AutoInstallUpdates { get; }
 
     public IReadOnlyList<ApplicationProfile> ApplicationProfiles { get; }
 
@@ -303,6 +307,7 @@ public sealed class LanguageSwitcherSettingsSnapshot
             EnableShortPhraseCorrection = EnableShortPhraseCorrection,
             UseDarkTheme = UseDarkTheme,
             CheckForUpdatesOnStartup = CheckForUpdatesOnStartup,
+            AutoInstallUpdates = AutoInstallUpdates,
             ApplicationProfiles = [.. ApplicationProfiles],
             UnverifiedInputApplications =
                 [.. UnverifiedInputApplications],

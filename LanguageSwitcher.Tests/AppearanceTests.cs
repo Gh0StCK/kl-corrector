@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using LanguageSwitcher.Diagnostics;
 using LanguageSwitcher.Input;
@@ -429,8 +430,8 @@ internal static class AppearanceTests
                     var modes = Descendants(page).OfType<RadioButton>().ToArray();
                     Require(modes.Any(mode => mode.Text == "Вручную" && mode.Checked), "Default update mode must be manual.");
                     Require(modes.Any(mode => mode.Text == "Уведомлять при запуске" && mode.Enabled), "Startup notifications must be configurable.");
-                    Require(Descendants(page).OfType<Button>().Any(button => button.Text == "Скачать и установить…" && !button.Visible),
-                        "Installation must not be offered without a signed release and a configured key.");
+                    Require(!Descendants(page).OfType<Button>().Any(button => button.Text == "Скачать и установить…"),
+                        "Checking and installing must use the same button.");
                     Require(Descendants(page).OfType<Button>().Any(button => button.Text == "Проверить сейчас" && button.Enabled), "Manual update check must be available.");
                     Require(!((UserControl)page).VerticalScroll.Visible, "About page has a stale oversized content area: " +
                         $"page={page.ClientSize}; " + string.Join("; ", Descendants(page).OfType<TableLayoutPanel>()
@@ -806,6 +807,27 @@ internal static class AppearanceTests
         Require(updates == 0, "A worker updated a window after its handle was destroyed.");
     });
 
+    internal static void UpdateButtonKeepsItsSizeAcrossChecks()
+    {
+        var requests = 0;
+        using var client = UpdateCheckTests.CreateCheckClient(() => requests++);
+        WithWindow((form, _, _, _) =>
+        {
+            form.ShowUpdateSettings();
+            Application.DoEvents();
+            var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
+            var original = check.Size;
+            for (var index = 0; index < 6; index++)
+            {
+                check.PerformClick();
+                Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return check.Enabled; }, 3000),
+                    "Update check did not finish.");
+                Require(check.Size == original, $"Check {index + 1} changed the button from {original} to {check.Size}.");
+            }
+            Require(requests == 6, "Each click must actually check for an update.");
+        }, new UpdateCheckService(client));
+    }
+
     internal static void UpdateModeIsSavedAndManualCheckUsesNoOptIn()
     {
         var requests = 0;
@@ -880,8 +902,124 @@ internal static class AppearanceTests
         }, new UpdateCheckService(client));
     }
 
+    internal static void StartupAutomaticUpdateUsesOnlySavedConsent()
+    {
+        using var key = RSA.Create(3072);
+        var trusted = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        foreach (var mode in new[] { "notify", "automatic", "button", "button dirty", "restart", "portable", "dirty", "import", "draft", "replacement draft" })
+        {
+            var assetRequests = 0;
+            using var client = UpdateCheckTests.CreateSilentReleaseClient(key, () => assetRequests++);
+            WithWindow((form, store, log, directory) =>
+            {
+                form.ShowUpdateSettings();
+                var settings = store.Current.ToEditable();
+                Require(!settings.AutoInstallUpdates, "Automatic installation must be off in existing/default profiles.");
+                var auto = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Обновлять автоматически");
+                var startup = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске");
+                Require(auto.Enabled && !auto.Checked, "A trusted build must show an opt-in automatic mode.");
+
+                settings.AutoInstallUpdates = mode != "notify";
+                settings.CheckForUpdatesOnStartup = mode == "notify";
+                store.Save(settings);
+                if (mode == "import")
+                {
+                    var file = Path.Combine(directory, "import-auto.json");
+                    store.Export(file);
+                    store.Import(file);
+                }
+                var reopened = new UserSettingsStore(log, directory).Current;
+                Require(reopened.CheckForUpdatesOnStartup && reopened.AutoInstallUpdates == (mode is not ("notify" or "import")),
+                    "Saved automatic mode must imply a startup check; notify and imported profiles must not imply installation.");
+                if (mode is "dirty" or "button dirty") startup.Checked = true;
+                if (mode is "draft" or "replacement draft")
+                {
+                    var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+                    navigation.PageButtons.Single(button => button.Text == (mode == "draft" ? "Исключения" : "Замены")).PerformClick();
+                    var editor = Descendants(navigation.CurrentPageContent!).OfType<TextBox>().First();
+                    editor.Text = "черновик";
+                }
+
+                var launches = 0;
+                var notifications = 0;
+                form.StartupUpdateAvailable += _ => notifications++;
+                form.VerifiedUpdateReady += installer =>
+                {
+                    Require(installer.IsAutomatic && form.PrepareForAutomaticUpdate(), "Automatic handoff must not prompt.");
+                    Require(VerifiedUpdateInstaller.AutomaticInstallationInProgress(),
+                        "Handed off installation must block concurrent normal application startup.");
+                    launches++;
+                    installer.Dispose();
+                    return true;
+                };
+                var fromButton = mode.StartsWith("button", StringComparison.Ordinal);
+                if (fromButton)
+                {
+                    var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
+                    check.PerformClick();
+                    Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return launches != 0 || check.Enabled; }, 3000),
+                        $"Button update did not finish for {mode}.");
+                }
+                else
+                {
+                    var task = form.CheckForStartupUpdateAsync(skipAutomaticUpdate: mode == "restart");
+                    Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return task.IsCompleted; }, 3000),
+                        $"Startup update did not finish for {mode}.");
+                    task.GetAwaiter().GetResult();
+                }
+                var starts = mode is "automatic" or "button";
+                Require(launches == (starts ? 1 : 0) && notifications == (starts || fromButton ? 0 : 1) && assetRequests == (starts ? 2 : 0),
+                    $"Incorrect installer download or startup handoff for {mode}.");
+                Require(!VerifiedUpdateInstaller.AutomaticInstallationInProgress(), "Cancelled or completed handoff must release the app's guard.");
+
+                auto.Checked = true;
+                var selected = form.CollectSettings();
+                Require(selected.AutoInstallUpdates && selected.CheckForUpdatesOnStartup, "The radio button must persist the automatic mode.");
+            }, new UpdateCheckService(client, trusted), () => mode == "portable" ? null : @"D:\KL Test\installed");
+        }
+    }
+
+    internal static void ManualUpdateButtonRequestsConfirmationOnce()
+    {
+        using var key = RSA.Create(3072);
+        var trusted = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        foreach (var (accept, dirty) in new[] { (false, false), (true, false), (true, true) })
+        {
+            var assetRequests = 0;
+            var questions = 0;
+            using var client = UpdateCheckTests.CreateSilentReleaseClient(key, () => assetRequests++);
+            WithWindow((form, _, _, _) =>
+            {
+                form.ShowUpdateSettings();
+                if (dirty)
+                    Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске").Checked = true;
+                var launches = 0;
+                form.VerifiedUpdateReady += installer =>
+                {
+                    Require(!installer.IsAutomatic, "A manual check must not silently install without an opt-in.");
+                    launches++;
+                    installer.Dispose();
+                    return true;
+                };
+                var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
+                check.PerformClick();
+                Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return launches != 0 || check.Enabled; }, 3000),
+                    "Manual update button did not finish.");
+                var installs = accept && !dirty;
+                Require(questions == (dirty ? 0 : 1) && assetRequests == (installs ? 2 : 0) && launches == (installs ? 1 : 0),
+                    "Offer the release only with clean settings, and only download it after accepting.");
+            }, new UpdateCheckService(client, trusted), confirmManualUpdate: version =>
+            {
+                Require(version == "9.9.9" && assetRequests == 0, "The offer must precede package downloads.");
+                questions++;
+                return accept;
+            });
+        }
+    }
+
     private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check,
-        UpdateCheckService? updateCheckService = null)
+        UpdateCheckService? updateCheckService = null, Func<string?>? getUpdateInstallDirectory = null,
+        Func<string, bool>? confirmManualUpdate = null)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -896,7 +1034,8 @@ internal static class AppearanceTests
                     using var tracker = new ForegroundApplicationTracker();
                     using var controller = new GlobalInputController(log, store, tracker);
                     using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,
-                        updateCheckService: updateCheckService);
+                        updateCheckService: updateCheckService, getUpdateInstallDirectory: getUpdateInstallDirectory,
+                        confirmManualUpdate: confirmManualUpdate);
                     form.Show();
                     Application.DoEvents();
                     try { check(form, store, log, directory); }

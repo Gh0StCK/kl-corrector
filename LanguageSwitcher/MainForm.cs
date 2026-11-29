@@ -27,6 +27,8 @@ public sealed class MainForm : Form
     private readonly bool _ownsUsageStatisticsStore;
     private readonly string _crashReportDirectory;
     private readonly UpdateCheckService _updateCheckService;
+    private readonly Func<string?> _getUpdateInstallDirectory;
+    private readonly Func<string, bool> _confirmManualUpdate;
     private CancellationTokenSource? _updateCheckCancellation = new();
     private UpdateCheckResult _availableUpdate;
     private bool _checkingForUpdates;
@@ -73,7 +75,9 @@ public sealed class MainForm : Form
         ForegroundApplicationTracker applicationTracker,
         UsageStatisticsStore? usageStatisticsStore = null,
         string? crashReportDirectory = null,
-        UpdateCheckService? updateCheckService = null)
+        UpdateCheckService? updateCheckService = null,
+        Func<string?>? getUpdateInstallDirectory = null,
+        Func<string, bool>? confirmManualUpdate = null)
     {
         _diagnosticLog = diagnosticLog
             ?? throw new ArgumentNullException(nameof(diagnosticLog));
@@ -93,6 +97,9 @@ public sealed class MainForm : Form
             _settingsStore.SettingsDirectory,
             "crashes");
         _updateCheckService = updateCheckService ?? UpdateCheckService.Default;
+        _getUpdateInstallDirectory = getUpdateInstallDirectory ??
+            (() => VerifiedUpdateInstaller.FindRegisteredInstallation(Application.ExecutablePath));
+        _confirmManualUpdate = confirmManualUpdate ?? ConfirmManualUpdate;
 
         Text = "KL Corrector — настройки";
         Icon = AppIconProvider.ForWindow;
@@ -158,15 +165,15 @@ public sealed class MainForm : Form
         _navigation.SelectPage(_aboutSettings);
     }
 
-    internal Task CheckForStartupUpdateAsync()
+    internal Task CheckForStartupUpdateAsync(bool skipAutomaticUpdate = false)
     {
         if (_startupUpdateCheckStarted || !_settingsStore.Current.CheckForUpdatesOnStartup)
             return Task.CompletedTask;
         _startupUpdateCheckStarted = true;
-        return CheckForUpdatesAsync(startup: true);
+        return CheckForUpdatesAsync(startup: true, skipAutomaticUpdate: skipAutomaticUpdate);
     }
 
-    private async Task CheckForUpdatesAsync(bool startup)
+    private async Task CheckForUpdatesAsync(bool startup, bool skipAutomaticUpdate = false)
     {
         if (_checkingForUpdates || _updateCheckCancellation is null || IsDisposed || Disposing) return;
 
@@ -186,7 +193,35 @@ public sealed class MainForm : Form
                 UpdateCheckStatus.Current => "Подходящих новых выпусков нет.",
                 _ => "Канал обновлений недоступен. Попробуйте позже."
             });
-            if (startup && result.Version is { } version && _settingsStore.Current.CheckForUpdatesOnStartup)
+            if (result.Version is not { } version) return;
+            if (VerifiedUpdateReady is not null && _updateCheckService.CanInstall(result))
+            {
+                if (!startup && HasPendingUpdateEdits())
+                {
+                    ShowUpdateStatus("Завершите редактирование, затем проверьте снова.");
+                }
+                else if (!skipAutomaticUpdate && _settingsStore.Current.AutoInstallUpdates)
+                {
+                    if (MayInstallAutomatically() && _getUpdateInstallDirectory() is { } directory)
+                    {
+                        if (await DownloadAndOfferUpdateAsync(result, directory, cancellationToken)) return;
+                    }
+                    else if (!startup)
+                        ShowUpdateStatus("Тихое обновление недоступно для этой копии. Откройте выпуск.");
+                }
+                else if (!startup)
+                {
+                    if (_confirmManualUpdate(version))
+                    {
+                        if (!cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing)
+                            await DownloadAndOfferUpdateAsync(result, null, cancellationToken);
+                    }
+                    else if (!IsDisposed && !Disposing)
+                        ShowUpdateStatus("Установка отменена.");
+                }
+            }
+            if (startup && !cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing &&
+                _settingsStore.Current.CheckForUpdatesOnStartup)
                 StartupUpdateAvailable?.Invoke(version);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -207,42 +242,64 @@ public sealed class MainForm : Form
     }
 
     private void ShowUpdateStatus(string message) => _aboutSettings.ShowUpdateStatus(message,
-        hasRelease: _availableUpdate.ReleasePage is not null, canInstall: _updateCheckService.CanInstall(_availableUpdate));
+        hasRelease: _availableUpdate.ReleasePage is not null);
 
-    private async Task InstallAvailableUpdateAsync()
+    private bool ConfirmManualUpdate(string version) => MessageBox.Show(this,
+        $"Скачать с GitHub и установить версию {version}?\n" +
+        $"KL-Corrector-{version}-win-x64-setup.exe будет сохранён во временную папку. " +
+        "После проверки KL Corrector закроется и откроется установщик.", "Обновление KL Corrector",
+        MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    private bool HasPendingUpdateEdits() => _dirty || _exceptionsSettings.HasPendingDraft() ||
+        _replacementsSettings.HasPendingDraft();
+
+    private bool MayInstallAutomatically() => !HasPendingUpdateEdits() && _settingsStore.Current.AutoInstallUpdates;
+
+    private async Task<bool> DownloadAndOfferUpdateAsync(UpdateCheckResult release, string? automaticDirectory, CancellationToken token)
     {
-        var release = _availableUpdate;
-        if (_checkingForUpdates || _updateCheckCancellation is null || !_updateCheckService.CanInstall(release) ||
-            release.Download is not { } asset || VerifiedUpdateReady is null) return;
-        var size = asset.InstallerBytes / (1024d * 1024d);
-        if (MessageBox.Show(this,
-            $"Скачать с GitHub и установить версию {release.Version} (около {size:0.0} МБ)?\n" +
-            $"KL-Corrector-{release.Version}-win-x64-setup.exe будет сохранён во временную папку. " +
-            "После проверки KL Corrector закроется и откроется установщик.", "Обновление KL Corrector",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-
-        if (_updateCheckCancellation is null || IsDisposed || Disposing) return;
-        var token = _updateCheckCancellation.Token;
-        _checkingForUpdates = true;
         _aboutSettings.ShowUpdateStatus("Скачиваем и проверяем установщик…", checking: true);
+        var automatic = automaticDirectory is not null;
         VerifiedUpdateInstaller? installer = null;
         try
         {
-            installer = await _updateCheckService.DownloadAsync(release, token);
-            if (token.IsCancellationRequested || IsDisposed || Disposing) return;
+            installer = await _updateCheckService.DownloadAsync(release, token, requireSilent: automatic);
+            if (token.IsCancellationRequested || IsDisposed || Disposing) return false;
             if (installer is null)
-                ShowUpdateStatus("Не удалось скачать или проверить установщик. Ничего не запущено.");
-            else if (VerifiedUpdateReady?.Invoke(installer) != true)
-                ShowUpdateStatus("Установка отменена.");
-            else
-                installer = null; // Ownership transferred to the application context.
+            {
+                ShowUpdateStatus(automatic ? "Автоустановка недоступна для этого выпуска." :
+                    "Не удалось скачать или проверить установщик. Ничего не запущено.");
+                return false;
+            }
+            if (HasPendingUpdateEdits())
+            {
+                ShowUpdateStatus("Обновление отложено: завершите редактирование.");
+                return false;
+            }
+            if (automaticDirectory is not null)
+            {
+                if (!MayInstallAutomatically() || !string.Equals(automaticDirectory, _getUpdateInstallDirectory(), StringComparison.OrdinalIgnoreCase) ||
+                    !installer.TryUseAutomaticInstall(automaticDirectory))
+                {
+                    ShowUpdateStatus("Автоматическая установка отложена.");
+                    return false;
+                }
+            }
+            if (VerifiedUpdateReady?.Invoke(installer) != true)
+            {
+                ShowUpdateStatus(automatic ? "Автоматическая установка отложена." : "Установка отменена.");
+                return false;
+            }
+            installer = null; // Ownership transferred to the application context.
+            return true;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally
-        {
-            installer?.Dispose();
-            _checkingForUpdates = false;
-        }
+        finally { installer?.Dispose(); }
+    }
+
+    internal bool PrepareForAutomaticUpdate()
+    {
+        if (!MayInstallAutomatically()) return false;
+        _allowApplicationExit = true;
+        return true;
     }
 
     public bool PrepareForApplicationExit()
@@ -531,6 +588,7 @@ public sealed class MainForm : Form
                 _generalSettings.EnableShortPhraseCorrection,
             UseDarkTheme = _generalSettings.UseDarkTheme,
             CheckForUpdatesOnStartup = _aboutSettings.CheckForUpdatesOnStartup,
+            AutoInstallUpdates = _aboutSettings.AutoInstallUpdates,
             ApplicationProfiles = profiles,
             UnverifiedInputApplications =
                 unverifiedInputApplications,
@@ -641,7 +699,6 @@ public sealed class MainForm : Form
         _aboutSettings.UpdateModeChanged += MarkDirty;
         _aboutSettings.UpdateCheckRequested += async () => await CheckForUpdatesAsync(startup: false);
         _aboutSettings.ReleasePageRequested += OpenUpdateReleasePage;
-        _aboutSettings.InstallUpdateRequested += async () => await InstallAvailableUpdateAsync();
 
         _footer.ImportRequested += ImportSettings;
         _footer.ExportRequested += ExportSettings;
@@ -676,7 +733,8 @@ public sealed class MainForm : Form
                 settings.EnableShortPhraseCorrection,
                 settings.UseDarkTheme);
             UiAppearance.SetDarkTheme(settings.UseDarkTheme);
-            _aboutSettings.CheckForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
+            _aboutSettings.LoadUpdateMode(settings.CheckForUpdatesOnStartup, settings.AutoInstallUpdates,
+                _updateCheckService.HasTrustedKey);
             UiAppearance.Apply(this);
             SetPersonalizationStatus(
                 _learningSignalStore.Current);

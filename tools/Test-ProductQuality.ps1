@@ -148,10 +148,10 @@ try {
                 'System\.Net\.(?:Http|Sockets)|HttpClient|WebRequest|WebClient')
 
     # Approve the reviewed request implementation, not every future use of this file.
-    # GitHub release metadata and signed assets only; no credentials or arbitrary redirects.
+    # Public GitHub Releases feed and signed assets only; no credentials or arbitrary redirects.
     $approvedReleaseCheck = Join-Path $qualityRoot 'LanguageSwitcher\UpdateCheckService.cs'
     if (Test-Path -LiteralPath $approvedReleaseCheck -PathType Leaf) {
-        $approvedReleaseCheckHash = '07F484B48C3AD7AF241CD1F4218766EAF69657D4A07EC7D2FFBD747B17702A16'
+        $approvedReleaseCheckHash = '84CE43BB1C458861B6D7144EE2F0C860B9FA967EFFB30804E32D2C594FB6D4DC'
         $releaseCheckSource = Get-Content -LiteralPath $approvedReleaseCheck -Raw -Encoding UTF8
         $releaseCheckBytes = [Text.Encoding]::UTF8.GetBytes($releaseCheckSource.Replace("`r`n", "`n"))
         $sourceHasher = [Security.Cryptography.SHA256]::Create()

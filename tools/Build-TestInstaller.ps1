@@ -50,7 +50,7 @@ if ($null -ne $UpdateSigningKey) {
     }
     $publicKey = [Convert]::ToBase64String($UpdateSigningKey.ExportSubjectPublicKeyInfo())
     $publishKeyArgs += "-p:KLUpdatePublicKey=$publicKey"
-    $publishDirectory = Join-Path $artifactsRoot "publish\KL-Corrector-$RuntimeIdentifier-signed"
+    $publishDirectory = Join-Path $artifactsRoot "publish\KL-Corrector-$RuntimeIdentifier-signed\$version"
     $installerDirectory = Join-Path $installerDirectory $version
 }
 
@@ -92,6 +92,9 @@ try {
     }
 
     if (Test-Path -LiteralPath $publishDirectory) {
+        if ($null -ne $UpdateSigningKey) {
+            throw "Signed staging already exists: $publishDirectory"
+        }
         Remove-Item -LiteralPath $publishDirectory -Recurse -Force
     }
 
@@ -182,7 +185,7 @@ try {
 
     if ($null -ne $manifestPath) {
         $manifest = & (Join-Path $PSScriptRoot 'New-ReleaseUpdateManifest.ps1') `
-            -InstallerPath $installerPath -SigningKey $UpdateSigningKey
+            -InstallerPath $installerPath -SigningKey $UpdateSigningKey -SupportsSilentUpdate
         $manifest | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
     }
 

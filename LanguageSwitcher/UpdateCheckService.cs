@@ -6,20 +6,21 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace LanguageSwitcher.Updates;
 
 internal enum UpdateCheckStatus { Unavailable, Current, Available }
 
-internal readonly record struct UpdateDownload(long ManifestId, long InstallerId, int InstallerBytes);
 internal readonly record struct UpdateCheckResult(UpdateCheckStatus Status, string? Version = null,
-    Uri? ReleasePage = null, UpdateDownload? Download = null);
+    Uri? ReleasePage = null, string? Tag = null);
 
 internal sealed partial class UpdateCheckService(HttpClient client, string? trustedPublicKey = null)
 {
-    private const string ReleasesEndpoint = "https://api.github.com/repos/Gh0StCK/kl-corrector/releases?per_page=30";
-    private const string AssetEndpoint = "https://api.github.com/repos/Gh0StCK/kl-corrector/releases/assets/";
-    private const string ReleasePagePrefix = "https://github.com/Gh0StCK/kl-corrector/releases/tag/";
+    private const string Releases = "https://github.com/Gh0StCK/kl-corrector/releases";
+    private const string ReleasePagePrefix = Releases + "/tag/";
+    private const int MaxFeedCharacters = 2 * 1024 * 1024;
     private const string ManifestName = "KL-Corrector-update.json";
     private const int MaxInstallerBytes = 128 * 1024 * 1024;
     private const int MaxManifestBytes = 16 * 1024;
@@ -31,36 +32,75 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
     })
     {
         Timeout = TimeSpan.FromSeconds(5),
-        MaxResponseContentBufferSize = 2 * 1024 * 1024
+        MaxResponseContentBufferSize = MaxFeedCharacters
     }, typeof(UpdateCheckService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(attribute => attribute.Key == "KLUpdatePublicKey")?.Value);
 
-    internal bool CanInstall(UpdateCheckResult result) => !string.IsNullOrWhiteSpace(trustedPublicKey) &&
-        result is { Status: UpdateCheckStatus.Available, Version: not null, Download: not null };
+    internal bool HasTrustedKey => !string.IsNullOrWhiteSpace(trustedPublicKey);
+
+    internal bool CanInstall(UpdateCheckResult result) => HasTrustedKey &&
+        result is { Status: UpdateCheckStatus.Available, Version: { } version, Tag: { } tag } &&
+        TryParseVersion(version, out _) && (tag == version || tag == "v" + version);
 
     internal async Task<UpdateCheckResult> CheckAsync(string currentVersion, CancellationToken cancellationToken = default)
     {
         if (!TryParseVersion(currentVersion, out var installed)) return default;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesEndpoint);
+            using var request = new HttpRequestMessage(HttpMethod.Get, Releases + ".atom");
             request.Headers.UserAgent.ParseAdd("KL-Corrector");
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            request.Headers.Accept.ParseAdd("application/atom+xml");
+            request.Headers.CacheControl = new() { NoCache = true };
             using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return default;
             using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            using var releases = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return ReadUpdate(releases.RootElement, installed);
+            using var reader = XmlReader.Create(body, new XmlReaderSettings
+            {
+                Async = true,
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxFeedCharacters
+            });
+            var feed = await XDocument.LoadAsync(reader, LoadOptions.None, cancellationToken).ConfigureAwait(false);
+            var candidate = FindUpdate(feed.Root, installed);
+            // Atom does not include GitHub's prerelease flag. Only GitHub's stable release
+            // may be installed by a stable build, even if a prerelease has a numeric tag.
+            return installed.Beta is null && candidate.Status == UpdateCheckStatus.Available
+                ? await CheckLatestStableAsync(installed, cancellationToken).ConfigureAwait(false)
+                : candidate;
         }
         catch (HttpRequestException) { return default; }
-        catch (JsonException) { return default; }
+        catch (XmlException) { return default; }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return default; }
     }
 
-    internal async Task<VerifiedUpdateInstaller?> DownloadAsync(UpdateCheckResult release, CancellationToken cancellationToken)
+    private async Task<UpdateCheckResult> CheckLatestStableAsync((Version Core, int? Beta) installed,
+        CancellationToken cancellationToken)
     {
-        if (!CanInstall(release) || release.Download is not { } asset || asset.ManifestId <= 0 || asset.InstallerId <= 0 ||
-            asset.InstallerBytes is <= 0 or > MaxInstallerBytes || !TryParseVersion(release.Version!, out _)) return null;
+        var endpoint = new Uri(Releases + "/latest");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        request.Headers.UserAgent.ParseAdd("KL-Corrector");
+        request.Headers.CacheControl = new() { NoCache = true };
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return new(UpdateCheckStatus.Current);
+        if (response.StatusCode != HttpStatusCode.Found || response.Headers.Location is not { } location ||
+            !Uri.TryCreate(endpoint, location, out var release)) return default;
+        if (release.AbsoluteUri == Releases) return new(UpdateCheckStatus.Current);
+
+        var href = release.AbsoluteUri;
+        if (!href.StartsWith(ReleasePagePrefix, StringComparison.Ordinal)) return default;
+        var tag = href[ReleasePagePrefix.Length..];
+        var version = VersionFromTag(tag);
+        if (!TryParseVersion(version, out var candidate) || candidate.Beta.HasValue) return default;
+        return Compare(candidate, installed) > 0
+            ? new(UpdateCheckStatus.Available, version, release, tag)
+            : new(UpdateCheckStatus.Current);
+    }
+
+    internal async Task<VerifiedUpdateInstaller?> DownloadAsync(UpdateCheckResult release, CancellationToken cancellationToken,
+        bool requireSilent = false)
+    {
+        if (!CanInstall(release)) return null;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(3));
@@ -68,28 +108,28 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
         FileStream? staging = null;
         try
         {
-            using var metadata = await GetAssetAsync(asset.ManifestId, token).ConfigureAwait(false);
+            using var metadata = await GetAssetAsync(release.Tag!, ManifestName, token).ConfigureAwait(false);
             if (metadata is null) return null;
             using var metadataStream = await metadata.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             using var buffer = new MemoryStream();
             if (await CopyBoundedAsync(metadataStream, buffer, MaxManifestBytes, token).ConfigureAwait(false) < 0) return null;
-            var digest = VerifyManifest(buffer.ToArray(), release.Version!, asset.InstallerBytes);
-            if (digest is null) return null;
+            var verified = VerifyManifest(buffer.ToArray(), release.Version!, requireSilent);
+            if (verified is not { } package) return null;
 
-            using var installer = await GetAssetAsync(asset.InstallerId, token).ConfigureAwait(false);
-            if (installer is null || installer.Content.Headers.ContentLength is long length && length != asset.InstallerBytes)
+            using var installer = await GetAssetAsync(release.Tag!, InstallerName(release.Version!), token).ConfigureAwait(false);
+            if (installer is null || installer.Content.Headers.ContentLength is long length && length != package.Size)
                 return null;
             using var installerStream = await installer.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             var path = Path.Combine(Path.GetTempPath(), $"KL-Corrector-update-{Guid.NewGuid():N}.part");
             staging = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920,
                 FileOptions.Asynchronous | FileOptions.DeleteOnClose);
-            if (await CopyBoundedAsync(installerStream, staging, asset.InstallerBytes, token).ConfigureAwait(false) != asset.InstallerBytes)
+            if (await CopyBoundedAsync(installerStream, staging, package.Size, token).ConfigureAwait(false) != package.Size)
                 return null;
             staging.Position = 0;
             var downloadedDigest = await SHA256.HashDataAsync(staging, token).ConfigureAwait(false);
-            if (!CryptographicOperations.FixedTimeEquals(digest, downloadedDigest)) return null;
+            if (!CryptographicOperations.FixedTimeEquals(package.Digest, downloadedDigest)) return null;
             token.ThrowIfCancellationRequested();
-            var staged = new VerifiedUpdateInstaller(staging, digest);
+            var staged = new VerifiedUpdateInstaller(staging, package.Digest, silentProtocolVerified: requireSilent);
             staging = null;
             return staged;
         }
@@ -102,7 +142,7 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
         finally { staging?.Dispose(); }
     }
 
-    private byte[]? VerifyManifest(byte[] bytes, string version, int installerBytes)
+    private (int Size, byte[] Digest)? VerifyManifest(byte[] bytes, string version, bool requireSilent)
     {
         var manifest = JsonSerializer.Deserialize<SignedManifest>(bytes);
         if (manifest?.Payload is not { Length: > 0 } payload || manifest.Signature is not { Length: > 0 } signature)
@@ -114,13 +154,14 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
             !rsa.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) return null;
 
         var package = JsonSerializer.Deserialize<ManifestPayload>(payload);
-        return package?.Version == version && package.Installer == InstallerName(version) && package.Size == installerBytes &&
-            package.Sha256 is { Length: 64 } hash ? Convert.FromHexString(hash) : null;
+        return package?.Version == version && package.Installer == InstallerName(version) && package.Size is > 0 and <= MaxInstallerBytes &&
+            (!requireSilent || package.SilentUpdateProtocol == 1) &&
+            package.Sha256 is { Length: 64 } hash ? (package.Size, Convert.FromHexString(hash)) : null;
     }
 
-    private async Task<HttpResponseMessage?> GetAssetAsync(long id, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage?> GetAssetAsync(string tag, string fileName, CancellationToken cancellationToken)
     {
-        var uri = new Uri(AssetEndpoint + id.ToString(CultureInfo.InvariantCulture));
+        var uri = new Uri($"{Releases}/download/{tag}/{fileName}");
         for (var redirect = 0; redirect < 2; redirect++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -153,77 +194,40 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
     }
 
     private sealed record SignedManifest(byte[]? Payload, byte[]? Signature);
-    private sealed record ManifestPayload(string? Version, string? Installer, int Size, string? Sha256);
+    private sealed record ManifestPayload(string? Version, string? Installer, int Size, string? Sha256, int SilentUpdateProtocol = 0);
 
-    private static UpdateCheckResult ReadUpdate(JsonElement releases, (Version Core, int? Beta) installed)
+    private static UpdateCheckResult FindUpdate(XElement? feed, (Version Core, int? Beta) installed)
     {
-        try { return FindUpdate(releases, installed); }
-        // JSON strings are decoded lazily, so malformed Unicode may fail here rather than at ParseAsync.
-        catch (InvalidOperationException) { return default; }
-    }
-
-    private static UpdateCheckResult FindUpdate(JsonElement releases, (Version Core, int? Beta) installed)
-    {
-        if (releases.ValueKind != JsonValueKind.Array) return default;
+        XNamespace atom = "http://www.w3.org/2005/Atom";
+        if (feed?.Name != atom + "feed") return default;
 
         string? newestTag = null;
+        string? newestVersion = null;
         var newest = installed;
-        UpdateDownload? download = null;
-        var understoodResponse = releases.GetArrayLength() == 0;
-        foreach (var release in releases.EnumerateArray())
-        {
-            if (!TryReadRelease(release, out var tag, out var draft, out var prerelease, out var assets)) continue;
-            understoodResponse = true;
-            var version = tag.StartsWith('v') ? tag[1..] : tag;
-            if (draft || !TryParseVersion(version, out var candidate) || prerelease != candidate.Beta.HasValue ||
-                (!installed.Beta.HasValue && prerelease) || Compare(candidate, newest) <= 0 ||
-                FindAsset(assets, InstallerName(version)) is not { } installer) continue;
+        foreach (var entry in feed.Elements(atom + "entry"))
+            foreach (var link in entry.Elements(atom + "link"))
+            {
+                var href = (string?)link.Attribute("href");
+                if ((string?)link.Attribute("rel") != "alternate" || href is null ||
+                    !href.StartsWith(ReleasePagePrefix, StringComparison.Ordinal)) continue;
+                var tag = href[ReleasePagePrefix.Length..];
+                var version = VersionFromTag(tag);
+                if (!TryParseVersion(version, out var candidate) ||
+                    (!installed.Beta.HasValue && candidate.Beta.HasValue) || Compare(candidate, newest) <= 0) continue;
 
-            newest = candidate;
-            newestTag = tag;
-            download = installer is { Id: > 0, Size: <= MaxInstallerBytes } &&
-                FindAsset(assets, ManifestName) is { Id: > 0, Size: <= MaxManifestBytes } manifest
-                ? new UpdateDownload(manifest.Id, installer.Id, (int)installer.Size) : null;
-        }
+                newest = candidate;
+                newestTag = tag;
+                newestVersion = version;
+            }
 
-        if (newestTag is not null)
-            return new(UpdateCheckStatus.Available, newestTag.TrimStart('v'), new Uri(ReleasePagePrefix + newestTag), download);
-        return understoodResponse ? new(UpdateCheckStatus.Current) : default;
+        return newestTag is not null
+            ? new(UpdateCheckStatus.Available, newestVersion, new Uri(ReleasePagePrefix + newestTag), newestTag)
+            : new(UpdateCheckStatus.Current);
     }
 
-    private static bool TryReadRelease(JsonElement release, out string tag, out bool draft, out bool prerelease, out JsonElement assets)
-    {
-        tag = string.Empty;
-        draft = prerelease = false;
-        assets = default;
-        if (release.ValueKind != JsonValueKind.Object ||
-            !release.TryGetProperty("tag_name", out var tagValue) || tagValue.ValueKind != JsonValueKind.String ||
-            !release.TryGetProperty("draft", out var draftValue) || draftValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-            !release.TryGetProperty("prerelease", out var preValue) || preValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-            !release.TryGetProperty("assets", out assets) || assets.ValueKind != JsonValueKind.Array) return false;
-        tag = tagValue.GetString()!;
-        draft = draftValue.GetBoolean();
-        prerelease = preValue.GetBoolean();
-        return true;
-    }
+    private static string VersionFromTag(string tag) => tag.StartsWith('v') ? tag[1..] : tag;
 
     private static string InstallerName(string version) => $"KL-Corrector-{version}-win-x64-setup.exe";
-
-    private static (long Id, long Size)? FindAsset(JsonElement assets, string expected)
-    {
-        foreach (var asset in assets.EnumerateArray())
-        {
-            if (asset.ValueKind != JsonValueKind.Object ||
-                !asset.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || !name.ValueEquals(expected) ||
-                !asset.TryGetProperty("state", out var state) || state.ValueKind != JsonValueKind.String || !state.ValueEquals("uploaded") ||
-                !asset.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out var length) || length <= 0)
-                continue;
-            var id = asset.TryGetProperty("id", out var idValue) && idValue.ValueKind == JsonValueKind.Number &&
-                idValue.TryGetInt64(out var value) ? value : 0;
-            return (id, length);
-        }
-        return null;
-    }
 
     private static bool TryParseVersion(string text, out (Version Core, int? Beta) version)
     {
@@ -234,7 +238,7 @@ internal sealed partial class UpdateCheckService(HttpClient client, string? trus
         var beta = match.Groups[2];
         if (beta.Success)
         {
-            if (!int.TryParse(beta.ValueSpan, out var number)) return false;
+            if (!int.TryParse(beta.ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var number)) return false;
             version = (core, number);
         }
         else version = (core, null);

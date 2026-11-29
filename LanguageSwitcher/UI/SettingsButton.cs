@@ -42,10 +42,10 @@ internal sealed class SettingsButton : Button
     public override Size GetPreferredSize(Size proposedSize)
     {
         var size = base.GetPreferredSize(proposedSize);
-        var flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
-        var regular = TextRenderer.MeasureText(Text, Font, Size.Empty, flags);
-        var emphasized = TextRenderer.MeasureText(Text, CaptionFont, Size.Empty, flags);
-        return new Size(size.Width + Math.Max(0, emphasized.Width - regular.Width),
+        var emphasized = TextRenderer.MeasureText(Text, CaptionFont, Size.Empty, TextFormatFlags.SingleLine);
+        // GrowOnly can return the width already assigned by layout. Use an absolute
+        // minimum for the caption instead of adding to that width on each layout pass.
+        return new Size(Math.Max(size.Width, emphasized.Width + Padding.Horizontal),
             Math.Max(size.Height, emphasized.Height + Padding.Vertical));
     }
 

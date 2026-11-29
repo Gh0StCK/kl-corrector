@@ -1,7 +1,8 @@
 #Requires -Version 7.2
 param(
     [Parameter(Mandatory)][string]$InstallerPath,
-    [Parameter(Mandatory)][System.Security.Cryptography.RSA]$SigningKey
+    [Parameter(Mandatory)][System.Security.Cryptography.RSA]$SigningKey,
+    [switch]$SupportsSilentUpdate
 )
 
 Set-StrictMode -Version Latest
@@ -26,6 +27,8 @@ try {
     }
 }
 finally { $inputFile.Dispose() }
+
+if ($SupportsSilentUpdate) { $payload['SilentUpdateProtocol'] = 1 }
 
 $bytes = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
 $signature = $SigningKey.SignData($bytes,

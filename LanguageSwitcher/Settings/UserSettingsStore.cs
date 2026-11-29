@@ -102,7 +102,10 @@ public sealed class UserSettingsStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
 
-        var snapshot = ReadSnapshot(sourcePath);
+        var imported = ReadSnapshot(sourcePath).ToEditable();
+        // Automatic installation is local consent, not an importable preference.
+        imported.AutoInstallUpdates = false;
+        var snapshot = CreateSnapshot(imported);
         WriteSnapshot(SettingsPath, snapshot);
         Publish(snapshot, "UserSettingsImported");
     }
@@ -246,7 +249,8 @@ public sealed class UserSettingsStore
                 enableShortPhraseCorrection:
                     settings.EnableShortPhraseCorrection,
                 useDarkTheme: settings.UseDarkTheme,
-                checkForUpdatesOnStartup: settings.CheckForUpdatesOnStartup),
+                checkForUpdatesOnStartup: settings.CheckForUpdatesOnStartup,
+                autoInstallUpdates: settings.AutoInstallUpdates),
             _ => throw new InvalidDataException(
                 $"Версия настроек {settings.SchemaVersion} не поддерживается.")
         };

@@ -115,6 +115,8 @@ internal sealed class ExceptionsSettingsControl : UserControl
             .Select(value => value!.Trim())
             .ToArray();
 
+    internal bool HasPendingDraft() => _wordInput.TextLength != 0;
+
     public void LoadWords(IEnumerable<string> words)
     {
         _loading = true;
