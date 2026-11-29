@@ -10,7 +10,7 @@
     <RootNamespace>LanguageSwitcher</RootNamespace>
     <AssemblyName>KL-Corrector</AssemblyName>
     <AssemblyTitle>KL Corrector</AssemblyTitle>
-    <Version>0.9.0-beta.5</Version>
+    <Version>0.9.0-beta.6</Version>
     <Product>KL Corrector</Product>
     <Description>Локальное исправление русской и английской раскладок.</Description>
     <BuildTimestamp>$([System.DateTime]::Now.ToString('yyyyMMdd-HHmmss'))</BuildTimestamp>

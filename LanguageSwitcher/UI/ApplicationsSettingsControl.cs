@@ -106,7 +106,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
                 profilesCard.Padding.Vertical + profilesCard.Margin.Vertical +
                 profilesCard.Controls[0].Height + profilesCard.Controls[0].Margin.Vertical +
                 Math.Max(80 * DeviceDpi / 96, _grid.ColumnHeadersHeight + _grid.RowTemplate.Height));
-        SetCurrentApplication((string?)null);
+        RebindApplicationPicker(selectedKey: null);
         RefreshEmptyState();
     }
 
@@ -356,8 +356,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
 
         if (choice is null)
         {
-            _currentProcessName.Text =
-                "Запущенные пользовательские приложения не найдены.";
+            _currentProcessName.Text = string.Empty;
             UpdateCurrentApplicationStatus(choice);
             SetCurrentApplicationIcon(executablePath: null);
             UpdateCurrentApplicationToolTips();
@@ -569,6 +568,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
         applicationInfo.Controls.Add(detectedTitle);
 
         _applicationPicker.Dock = DockStyle.Fill;
+        _applicationPicker.AccessibleName = "Обнаруженные приложения";
         _applicationPicker.DropDownStyle = ComboBoxStyle.DropDownList;
         _applicationPicker.IntegralHeight = false;
         _applicationPicker.MaxDropDownItems = 14;
@@ -666,13 +666,8 @@ internal sealed class ApplicationsSettingsControl : UserControl
         _profileCount.Anchor = AnchorStyles.Left;
         _profileCount.ForeColor = UiColors.SecondaryText;
         _profileCount.Margin = new Padding(0, 0, UiSpacing.Small, 0);
-        var refresh = new SettingsButton("Обновить", glyph: DialogGlyphs.Refresh);
-        refresh.AccessibleName = "Обновить обнаруженные приложения";
-        refresh.Margin = Padding.Empty;
-        refresh.Click += (_, _) => ApplicationChoicesRefreshRequested?.Invoke();
         filters.Controls.Add(_accessFilter);
         filters.Controls.Add(_profileCount);
-        filters.Controls.Add(refresh);
         var searchFrame = SettingsCard.FrameInput(_profileSearch);
         searchFrame.Dock = DockStyle.Fill;
         toolbar.Controls.Add(searchFrame, 0, 0);
@@ -1091,9 +1086,16 @@ internal sealed class ApplicationsSettingsControl : UserControl
         try
         {
             _applicationPicker.Items.Clear();
-            _applicationPicker.Items.AddRange(ordered);
-            _applicationPicker.SelectedItem = selected;
-            _applicationPicker.Enabled = ordered.Length > 0;
+            if (ordered.Length == 0)
+            {
+                _applicationPicker.Items.Add("Запущенные приложения не найдены");
+                _applicationPicker.SelectedIndex = 0;
+            }
+            else
+            {
+                _applicationPicker.Items.AddRange(ordered);
+                _applicationPicker.SelectedItem = selected;
+            }
         }
         finally
         {

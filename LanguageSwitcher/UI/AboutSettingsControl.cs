@@ -6,9 +6,9 @@ namespace LanguageSwitcher.UI;
 internal sealed class AboutSettingsControl : UserControl
 {
     private readonly Image _applicationImage;
-    private readonly RadioButton _manualUpdates = new() { Text = "Вручную", AutoSize = true, Checked = true };
-    private readonly RadioButton _startupUpdates = new() { Text = "Уведомлять при запуске", AutoSize = true };
-    private readonly RadioButton _automaticUpdates = new() { Text = "Обновлять автоматически", AutoSize = true };
+    private readonly RadioButton _notifyUpdates = new() { Text = "Сообщать о новой версии", AutoSize = true, Checked = true };
+    private readonly RadioButton _automaticUpdates = new() { Text = "Устанавливать автоматически", AutoSize = true };
+    private readonly ToolTip _updateModeTips = new();
     private readonly SettingsButton _checkUpdate = new("Проверить сейчас", glyph: DialogGlyphs.Refresh);
     private readonly SettingsButton _openRelease = new("Открыть выпуск") { Visible = false };
     private readonly Label _updateStatus = CreateInformationLabel("Проверка ещё не выполнялась.");
@@ -152,8 +152,12 @@ internal sealed class AboutSettingsControl : UserControl
         {
             Margin = new Padding(0, UiSpacing.Small, 0, 0)
         };
-        updates.Controls.Add(CreateUpdateRow(_manualUpdates, _startupUpdates, _automaticUpdates));
-        var explanation = CreateInformationLabel("Автоматический режим устанавливает обновления без подтверждения.");
+        updates.Controls.Add(CreateUpdateRow(_notifyUpdates, _automaticUpdates));
+        _notifyUpdates.AccessibleDescription = "На старте только уведомляет. По кнопке установка требует подтверждения.";
+        _automaticUpdates.AccessibleDescription = "Скачивает и устанавливает проверенное обновление без подтверждения.";
+        _updateModeTips.SetToolTip(_notifyUpdates, _notifyUpdates.AccessibleDescription);
+        _updateModeTips.SetToolTip(_automaticUpdates, _automaticUpdates.AccessibleDescription);
+        var explanation = CreateInformationLabel("Наличие новой версии проверяется при запуске.");
         explanation.Dock = DockStyle.Top;
         explanation.ForeColor = UiColors.SecondaryText;
         updates.Controls.Add(explanation);
@@ -161,7 +165,6 @@ internal sealed class AboutSettingsControl : UserControl
         updates.Controls.Add(CreateUpdateRow(_checkUpdate, _openRelease, _updateStatus));
         page.Controls.Add(updates);
 
-        _startupUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
         _automaticUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
         _checkUpdate.Click += (_, _) => UpdateCheckRequested?.Invoke();
         _openRelease.Click += (_, _) => ReleasePageRequested?.Invoke();
@@ -175,17 +178,12 @@ internal sealed class AboutSettingsControl : UserControl
     internal event Action? ReleasePageRequested;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal bool CheckForUpdatesOnStartup => _startupUpdates.Checked || _automaticUpdates.Checked;
-
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool AutoInstallUpdates => _automaticUpdates.Checked;
 
-    internal void LoadUpdateMode(bool startup, bool automatic, bool supportsAutomatic)
+    internal void LoadUpdateMode(bool automatic, bool supportsAutomatic)
     {
         _automaticUpdates.Enabled = supportsAutomatic;
-        if (automatic) _automaticUpdates.Checked = true;
-        else if (startup) _startupUpdates.Checked = true;
-        else _manualUpdates.Checked = true;
+        (automatic ? _automaticUpdates : _notifyUpdates).Checked = true;
     }
 
     internal void ShowUpdateStatus(string text, bool checking = false, bool hasRelease = false)
@@ -200,6 +198,7 @@ internal sealed class AboutSettingsControl : UserControl
         if (disposing)
         {
             _applicationImage.Dispose();
+            _updateModeTips.Dispose();
         }
 
         base.Dispose(disposing);

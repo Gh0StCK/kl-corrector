@@ -167,7 +167,7 @@ public sealed class MainForm : Form
 
     internal Task CheckForStartupUpdateAsync(bool skipAutomaticUpdate = false)
     {
-        if (_startupUpdateCheckStarted || !_settingsStore.Current.CheckForUpdatesOnStartup)
+        if (_startupUpdateCheckStarted)
             return Task.CompletedTask;
         _startupUpdateCheckStarted = true;
         return CheckForUpdatesAsync(startup: true, skipAutomaticUpdate: skipAutomaticUpdate);
@@ -220,8 +220,7 @@ public sealed class MainForm : Form
                         ShowUpdateStatus("Установка отменена.");
                 }
             }
-            if (startup && !cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing &&
-                _settingsStore.Current.CheckForUpdatesOnStartup)
+            if (startup && !cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing)
                 StartupUpdateAvailable?.Invoke(version);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -587,7 +586,6 @@ public sealed class MainForm : Form
             EnableShortPhraseCorrection =
                 _generalSettings.EnableShortPhraseCorrection,
             UseDarkTheme = _generalSettings.UseDarkTheme,
-            CheckForUpdatesOnStartup = _aboutSettings.CheckForUpdatesOnStartup,
             AutoInstallUpdates = _aboutSettings.AutoInstallUpdates,
             ApplicationProfiles = profiles,
             UnverifiedInputApplications =
@@ -729,7 +727,7 @@ public sealed class MainForm : Form
                 settings.EnableShortPhraseCorrection,
                 settings.UseDarkTheme);
             UiAppearance.SetDarkTheme(settings.UseDarkTheme);
-            _aboutSettings.LoadUpdateMode(settings.CheckForUpdatesOnStartup, settings.AutoInstallUpdates,
+            _aboutSettings.LoadUpdateMode(settings.AutoInstallUpdates,
                 _updateCheckService.HasTrustedKey);
             UiAppearance.Apply(this);
             SetPersonalizationStatus(

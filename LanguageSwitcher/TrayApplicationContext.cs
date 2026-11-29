@@ -46,7 +46,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _pauseItem = new();
     private readonly ToolStripMenuItem _automaticCorrectionItem = new();
     private readonly ToolStripMenuItem _lastCorrectionItem = new();
-    private readonly ToolStripMenuItem _autoStartItem = new();
     private readonly ToolStripMenuItem _aboutItem = new();
     private readonly ToolStripMenuItem _exitItem = new();
 
@@ -177,9 +176,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _lastCorrectionItem.Text = "Последнее исправление: нет";
         _lastCorrectionItem.Enabled = false;
 
-        _autoStartItem.Text = "Запускать вместе с Windows";
-        _autoStartItem.Click += (_, _) => ToggleAutoStart();
-
         _aboutItem.Text = "О программе";
         _aboutItem.Click += (_, _) => _mainForm.ShowUpdateSettings();
 
@@ -195,7 +191,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             _automaticCorrectionItem,
             _lastCorrectionItem,
             new ToolStripSeparator(),
-            _autoStartItem,
             _aboutItem,
             new ToolStripSeparator(),
             _exitItem
@@ -365,33 +360,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             Enabled = enabled
         });
-        RefreshTrayState();
-    }
-
-    private void ToggleAutoStart()
-    {
-        try
-        {
-            var enabled = !_autoStartService.IsEnabled();
-            _autoStartService.SetEnabled(enabled);
-            _diagnosticLog.Info("AutoStartChanged", new
-            {
-                Enabled = enabled
-            });
-        }
-        catch (Exception exception)
-        {
-            _hasError = true;
-            _diagnosticLog.Error("AutoStartChangeFailed", exception);
-
-            MessageBox.Show(
-                _mainForm,
-                $"Не удалось изменить автозапуск:\n{exception.Message}",
-                "KL Corrector",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-        }
-
         RefreshTrayState();
     }
 
@@ -907,16 +875,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _automaticCorrectionItem.Checked =
             _globalInputController.AutomaticCorrectionsEnabled;
 
-        try
-        {
-            _autoStartItem.Checked = _autoStartService.IsEnabled();
-        }
-        catch (Exception exception)
-        {
-            _autoStartItem.Checked = false;
-            _diagnosticLog.Error("AutoStartStateReadFailed", exception);
-        }
-
         _notifyIcon.Text = $"KL Corrector — {stateText}";
         _notifyIcon.Icon = AppIconProvider.ForTray;
     }
@@ -1010,7 +968,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             _pendingStartupUpdate is not { } version) return;
 
         _pendingStartupUpdate = null;
-        if (!_userSettingsStore.Current.CheckForUpdatesOnStartup) return;
         _activeBalloonPurpose = BalloonPurpose.Update;
         _notifyIcon.ShowBalloonTip(5000, "KL Corrector", $"Доступна версия {version}.", ToolTipIcon.Info);
     }

@@ -69,7 +69,8 @@ public sealed class LanguageSwitcherSettings
     public bool EnableShortPhraseCorrection { get; set; } = true;
 
     public bool UseDarkTheme { get; set; }
-    public bool CheckForUpdatesOnStartup { get; set; }
+    // Serialized only for earlier releases that still expose an offline/manual mode.
+    public bool CheckForUpdatesOnStartup { get; set; } = true;
     public bool AutoInstallUpdates { get; set; }
 
     public List<ApplicationProfile> ApplicationProfiles { get; set; } = [];
@@ -112,7 +113,6 @@ public sealed class LanguageSwitcherSettingsSnapshot
         bool playBlockedHotkeySound = true,
         bool enableShortPhraseCorrection = true,
         bool useDarkTheme = false,
-        bool checkForUpdatesOnStartup = false,
         bool autoInstallUpdates = false)
     {
         if (!Enum.IsDefined(defaultMode))
@@ -129,7 +129,6 @@ public sealed class LanguageSwitcherSettingsSnapshot
         PlayBlockedHotkeySound = playBlockedHotkeySound;
         EnableShortPhraseCorrection = enableShortPhraseCorrection;
         UseDarkTheme = useDarkTheme;
-        CheckForUpdatesOnStartup = checkForUpdatesOnStartup || autoInstallUpdates;
         AutoInstallUpdates = autoInstallUpdates;
 
         foreach (var application in excludedApplications ?? [])
@@ -223,7 +222,6 @@ public sealed class LanguageSwitcherSettingsSnapshot
     public bool EnableShortPhraseCorrection { get; }
 
     public bool UseDarkTheme { get; }
-    public bool CheckForUpdatesOnStartup { get; }
     public bool AutoInstallUpdates { get; }
 
     public IReadOnlyList<ApplicationProfile> ApplicationProfiles { get; }
@@ -306,7 +304,6 @@ public sealed class LanguageSwitcherSettingsSnapshot
             PlayBlockedHotkeySound = PlayBlockedHotkeySound,
             EnableShortPhraseCorrection = EnableShortPhraseCorrection,
             UseDarkTheme = UseDarkTheme,
-            CheckForUpdatesOnStartup = CheckForUpdatesOnStartup,
             AutoInstallUpdates = AutoInstallUpdates,
             ApplicationProfiles = [.. ApplicationProfiles],
             UnverifiedInputApplications =

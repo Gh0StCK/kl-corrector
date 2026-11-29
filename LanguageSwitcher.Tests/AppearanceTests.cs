@@ -428,8 +428,10 @@ internal static class AppearanceTests
                 if (page is AboutSettingsControl)
                 {
                     var modes = Descendants(page).OfType<RadioButton>().ToArray();
-                    Require(modes.Any(mode => mode.Text == "Вручную" && mode.Checked), "Default update mode must be manual.");
-                    Require(modes.Any(mode => mode.Text == "Уведомлять при запуске" && mode.Enabled), "Startup notifications must be configurable.");
+                    Require(modes.Length == 2 && modes.Any(mode => mode.Text == "Сообщать о новой версии" && mode.Checked && mode.Enabled),
+                        "Update settings must default to notifications and offer just two modes.");
+                    Require(modes.All(mode => !string.IsNullOrWhiteSpace(mode.AccessibleDescription)),
+                        "Each update mode must explain its action without a permanent block of text.");
                     Require(!Descendants(page).OfType<Button>().Any(button => button.Text == "Скачать и установить…"),
                         "Checking and installing must use the same button.");
                     Require(Descendants(page).OfType<Button>().Any(button => button.Text == "Проверить сейчас" && button.Enabled), "Manual update check must be available.");
@@ -828,36 +830,59 @@ internal static class AppearanceTests
         }, new UpdateCheckService(client));
     }
 
-    internal static void UpdateModeIsSavedAndManualCheckUsesNoOptIn()
+    internal static void DetectedApplicationsRefreshOnOpenWithoutAnExtraButton() => WithWindow((_, _, _, _) =>
+    {
+        using var page = new ApplicationsSettingsControl();
+        page.SetApplicationChoices([]);
+        var picker = Descendants(page).OfType<ComboBox>().Single(combo => combo.AccessibleName == "Обнаруженные приложения");
+        Require(picker.Enabled && picker.Items.Count > 0 && page.CurrentApplicationIdentity is null,
+            "The empty list must still open without selecting a real application.");
+        var refreshRequests = 0;
+        page.ApplicationChoicesRefreshRequested += () =>
+        {
+            refreshRequests++;
+            page.SetApplicationChoices([new ForegroundApplicationIdentity(0, "test1", null)]);
+        };
+        typeof(ComboBox).GetMethod("OnDropDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(picker, [EventArgs.Empty]);
+        Require(refreshRequests == 1 && page.CurrentApplication == "test1" && picker.Items.Count == 1,
+            "Opening the empty list must refresh it and show the newly discovered application.");
+        Require(!Descendants(page).OfType<Button>().Any(button => button.AccessibleName == "Обновить обнаруженные приложения"),
+            "The profile toolbar must not duplicate refreshing the detected applications list.");
+    });
+
+    internal static void StartupUpdateChecksEvenForOldManualProfiles()
     {
         var requests = 0;
         using var client = UpdateCheckTests.CreateCheckClient(() => requests++);
         WithWindow((form, store, log, directory) =>
         {
             form.ShowUpdateSettings();
-            var startup = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске");
             var release = Descendants(form).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
             var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
             var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
             var notifications = 0;
             form.StartupUpdateAvailable += _ => notifications++;
 
+            var startup = form.CheckForStartupUpdateAsync();
+            Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return startup.IsCompleted; }, 3000),
+                "Default startup check did not finish.");
+            startup.GetAwaiter().GetResult();
             form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
-            Require(requests == 0 && !release.Visible, "Manual mode must leave startup offline.");
+            Require(requests == 1 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+                "Default startup must check once and notify without changing settings.");
             check.PerformClick();
             Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return check.Enabled; }, 3000),
                 "Manual check did not finish.");
-            Require(requests == 1 && release.Visible && notifications == 0 && !footer.SaveButton.Enabled,
-                "Manual check must show the release without startup notification or unsaved changes.");
+            Require(requests == 2 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+                "The button must still check on demand without a second startup notification.");
 
-            startup.Checked = true;
-            Require(footer.SaveButton.Enabled, "Changing the update mode must mark settings dirty.");
-            form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
-            Require(requests == 1, "An unsaved choice must not cause a startup check.");
-            store.Save(form.CollectSettings());
+            File.WriteAllText(store.SettingsPath, """
+                {"SchemaVersion":7,"CheckForUpdatesOnStartup":false,"AutoInstallUpdates":false,"StartMinimizedToTray":true}
+                """);
             var reloaded = new UserSettingsStore(log, directory);
-            Require(reloaded.Current.CheckForUpdatesOnStartup && reloaded.Current.ToEditable().CheckForUpdatesOnStartup,
-                "The update mode did not survive saving/reloading.");
+            Require(reloaded.Current.StartMinimizedToTray && !reloaded.Current.AutoInstallUpdates,
+                "Load the old manual profile without enabling silent installation.");
             using var tracker = new ForegroundApplicationTracker();
             using var controller = new GlobalInputController(log, reloaded, tracker);
             using var restarted = new MainForm(log, controller, reloaded, new AutoStartService(), tracker,
@@ -874,8 +899,8 @@ internal static class AppearanceTests
             task.GetAwaiter().GetResult();
             restarted.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
             var restartedRelease = Descendants(restarted).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
-            Require(requests == 2 && notifications == 1 && restartedRelease.Visible,
-                "Startup opt-in must check once and notify when a release is offered.");
+            Require(requests == 3 && notifications == 2 && restartedRelease.Visible,
+                "Old manual profiles must check on startup and only notify.");
         }, new UpdateCheckService(client));
     }
 
@@ -885,11 +910,8 @@ internal static class AppearanceTests
         var cancelled = 0;
         using var client = UpdateCheckTests.CreatePendingCheckClient(
             () => Interlocked.Increment(ref started), () => Interlocked.Increment(ref cancelled));
-        WithWindow((form, store, _, _) =>
+        WithWindow((form, _, _, _) =>
         {
-            var settings = store.Current.ToEditable();
-            settings.CheckForUpdatesOnStartup = true;
-            store.Save(settings);
             var notifications = 0;
             form.StartupUpdateAvailable += _ => notifications++;
             var task = form.CheckForStartupUpdateAsync();
@@ -913,25 +935,20 @@ internal static class AppearanceTests
             WithWindow((form, store, log, directory) =>
             {
                 form.ShowUpdateSettings();
-                var settings = store.Current.ToEditable();
-                Require(!settings.AutoInstallUpdates, "Automatic installation must be off in existing/default profiles.");
-                var auto = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Обновлять автоматически");
-                var startup = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске");
-                Require(auto.Enabled && !auto.Checked, "A trusted build must show an opt-in automatic mode.");
-
-                settings.AutoInstallUpdates = mode != "notify";
-                settings.CheckForUpdatesOnStartup = mode == "notify";
-                store.Save(settings);
-                if (mode == "import")
-                {
-                    var file = Path.Combine(directory, "import-auto.json");
-                    store.Export(file);
-                    store.Import(file);
-                }
+                var auto = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически");
+                var notify = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Сообщать о новой версии");
+                var automatic = mode is not ("notify" or "import");
+                Require(auto.Enabled && auto.Checked == automatic && notify.Checked == !automatic,
+                    "A trusted build must display the mode already loaded from disk.");
                 var reopened = new UserSettingsStore(log, directory).Current;
-                Require(reopened.CheckForUpdatesOnStartup && reopened.AutoInstallUpdates == (mode is not ("notify" or "import")),
-                    "Saved automatic mode must imply a startup check; notify and imported profiles must not imply installation.");
-                if (mode is "dirty" or "button dirty") startup.Checked = true;
+                Require(reopened.AutoInstallUpdates == automatic,
+                    "Automatic installation stays opt-in and import must not enable it.");
+                if (mode is "dirty" or "button dirty")
+                {
+                    notify.Checked = true;
+                    Require(Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton.Enabled,
+                        "Changing the loaded mode without saving must leave pending edits.");
+                }
                 if (mode is "draft" or "replacement draft")
                 {
                     var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
@@ -974,8 +991,19 @@ internal static class AppearanceTests
 
                 auto.Checked = true;
                 var selected = form.CollectSettings();
-                Require(selected.AutoInstallUpdates && selected.CheckForUpdatesOnStartup, "The radio button must persist the automatic mode.");
-            }, new UpdateCheckService(client, trusted), () => mode == "portable" ? null : @"D:\KL Test\installed");
+                Require(selected.AutoInstallUpdates, "The radio button must persist the automatic mode.");
+            }, new UpdateCheckService(client, trusted), () => mode == "portable" ? null : @"D:\KL Test\installed",
+                prepareSettings: (store, directory) =>
+                {
+                    var settings = store.Current.ToEditable();
+                    Require(!settings.AutoInstallUpdates, "Automatic installation must be off in a fresh profile.");
+                    settings.AutoInstallUpdates = mode != "notify";
+                    store.Save(settings);
+                    if (mode != "import") return;
+                    var file = Path.Combine(directory, "import-auto.json");
+                    store.Export(file);
+                    store.Import(file);
+                });
         }
     }
 
@@ -992,7 +1020,7 @@ internal static class AppearanceTests
             {
                 form.ShowUpdateSettings();
                 if (dirty)
-                    Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Уведомлять при запуске").Checked = true;
+                    Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически").Checked = true;
                 var launches = 0;
                 form.VerifiedUpdateReady += installer =>
                 {
@@ -1019,7 +1047,7 @@ internal static class AppearanceTests
 
     private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check,
         UpdateCheckService? updateCheckService = null, Func<string?>? getUpdateInstallDirectory = null,
-        Func<string, bool>? confirmManualUpdate = null)
+        Func<string, bool>? confirmManualUpdate = null, Action<UserSettingsStore, string>? prepareSettings = null)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -1031,6 +1059,7 @@ internal static class AppearanceTests
                 {
                     using var log = new DiagnosticLog(Path.Combine(directory, "logs"));
                     var store = new UserSettingsStore(log, directory);
+                    prepareSettings?.Invoke(store, directory);
                     using var tracker = new ForegroundApplicationTracker();
                     using var controller = new GlobalInputController(log, store, tracker);
                     using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,

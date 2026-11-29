@@ -249,7 +249,6 @@ public sealed class UserSettingsStore
                 enableShortPhraseCorrection:
                     settings.EnableShortPhraseCorrection,
                 useDarkTheme: settings.UseDarkTheme,
-                checkForUpdatesOnStartup: settings.CheckForUpdatesOnStartup,
                 autoInstallUpdates: settings.AutoInstallUpdates),
             _ => throw new InvalidDataException(
                 $"Версия настроек {settings.SchemaVersion} не поддерживается.")
