@@ -271,14 +271,13 @@ internal static class UiControlFactory
         return label;
     }
 
-    public static Button CreateButton(string text) =>
-        new()
+    public static SettingsButton CreateCloseButton() =>
+        new("Закрыть")
         {
-            AutoSize = true,
-            Text = text,
-            Padding = new Padding(UiSpacing.Small, 4, UiSpacing.Small, 4),
-            Margin = new Padding(0, 0, UiSpacing.Small, 0),
-            UseVisualStyleBackColor = true
+            Anchor = AnchorStyles.Right,
+            Margin = Padding.Empty,
+            MinimumSize = new Size(104, 36),
+            DialogResult = DialogResult.Cancel
         };
 
     public static void ConfigureGrid(DataGridView grid)

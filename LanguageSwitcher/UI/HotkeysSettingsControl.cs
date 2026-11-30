@@ -135,7 +135,7 @@ internal sealed class HotkeysSettingsControl : UserControl
         capture.Margin =
             new Padding(UiSpacing.Small, 0, 0, UiSpacing.Normal);
         capture.GestureChanged += () => OnHotkeyChanged(capture);
-        capture.CaptureCanceled += RefreshValidation;
+        capture.CaptureEnded += RefreshValidation;
         capture.InvalidGesture += message =>
         {
             _lastEdited = capture;
@@ -229,7 +229,7 @@ internal sealed class HotkeyCaptureTextBox : TextBox
 
     public event Action? GestureChanged;
 
-    public event Action? CaptureCanceled;
+    public event Action? CaptureEnded;
 
     public event Action<string>? InvalidGesture;
 
@@ -265,7 +265,7 @@ internal sealed class HotkeyCaptureTextBox : TextBox
         {
             _capturing = false;
             Gesture = _gestureBeforeCapture;
-            CaptureCanceled?.Invoke();
+            CaptureEnded?.Invoke();
             return;
         }
 
@@ -332,6 +332,7 @@ internal sealed class HotkeyCaptureTextBox : TextBox
     {
         _capturing = false;
         UpdateDisplayedText();
+        CaptureEnded?.Invoke();
         base.OnLeave(eventArgs);
     }
 

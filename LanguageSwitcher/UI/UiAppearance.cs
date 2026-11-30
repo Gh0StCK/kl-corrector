@@ -29,6 +29,11 @@ internal static class UiAppearance
                 tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
                 tabs.DrawItem += (_, args) => PaintTab(tabs, args);
             }
+            if (root is ComboBox { DropDownStyle: ComboBoxStyle.DropDownList, DrawMode: DrawMode.Normal } combo)
+            {
+                combo.DrawMode = DrawMode.OwnerDrawFixed;
+                combo.DrawItem += (_, args) => PaintComboItem(combo, args);
+            }
         }
         root.BackColor = UiColors.MapColor(root.BackColor, foreground: false);
         root.ForeColor = UiColors.MapColor(root.ForeColor, foreground: true);
@@ -91,6 +96,23 @@ internal static class UiAppearance
         TextRenderer.DrawText(args.Graphics, tabs.TabPages[args.Index].Text, tabs.Font, args.Bounds,
             selected ? UiColors.DialogAccent : UiColors.DialogText,
             TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+    }
+
+    private static void PaintComboItem(ComboBox combo, DrawItemEventArgs args)
+    {
+        var edit = (args.State & DrawItemState.ComboBoxEdit) != 0;
+        var selected = !edit && (args.State & DrawItemState.Selected) != 0;
+        using var background = new SolidBrush(selected ? UiColors.Selection : UiColors.Surface);
+        args.Graphics.FillRectangle(background, args.Bounds);
+        var text = args.Index >= 0 && args.Index < combo.Items.Count
+            ? combo.GetItemText(combo.Items[args.Index])
+            : combo.Text;
+        var foreground = selected ? UiColors.SelectionText : combo.Enabled ? UiColors.DialogText : UiColors.SecondaryText;
+        TextRenderer.DrawText(args.Graphics, text, combo.Font,
+            Rectangle.Inflate(args.Bounds, -2, 0), foreground,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        if ((args.State & DrawItemState.Focus) != 0)
+            ControlPaint.DrawFocusRectangle(args.Graphics, args.Bounds, foreground, background.Color);
     }
 
     private static void ApplyTitleBar(Form form)

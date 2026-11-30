@@ -9,9 +9,9 @@ internal enum UnsavedChangesChoice
 
 internal sealed class UnsavedChangesDialog : Form
 {
-    public UnsavedChangesDialog(string prompt)
+    public UnsavedChangesDialog(string prompt, bool canSave)
     {
-        Text = "KL Corrector";
+        Text = "Несохранённые изменения — KL Corrector";
         Icon = AppIconProvider.ForWindow;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
@@ -20,7 +20,7 @@ internal sealed class UnsavedChangesDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(460, 145);
-        Font = new Font("Segoe UI", 9.5F);
+        Font = UiFonts.CreateBody();
         Padding = new Padding(UiSpacing.Large);
 
         var layout = new TableLayoutPanel
@@ -50,25 +50,26 @@ internal sealed class UnsavedChangesDialog : Form
             WrapContents = false,
             Margin = Padding.Empty
         };
-        var saveButton = UiControlFactory.CreateButton("Сохранить");
-        saveButton.Click += (_, _) => Complete(
-            UnsavedChangesChoice.Save,
-            DialogResult.Yes);
-        var discardButton =
-            UiControlFactory.CreateButton("Не сохранять");
+        var discardButton = new SettingsButton("Не сохранять", danger: true);
         discardButton.Click += (_, _) => Complete(
             UnsavedChangesChoice.Discard,
             DialogResult.No);
-        var cancelButton = UiControlFactory.CreateButton("Отмена");
+        var cancelButton = new SettingsButton("Отмена");
         cancelButton.DialogResult = DialogResult.Cancel;
 
         actions.Controls.Add(cancelButton);
         actions.Controls.Add(discardButton);
-        actions.Controls.Add(saveButton);
+        AcceptButton = cancelButton;
+        if (canSave)
+        {
+            var saveButton = new SettingsButton("Сохранить", primary: true);
+            saveButton.Click += (_, _) => Complete(UnsavedChangesChoice.Save, DialogResult.Yes);
+            actions.Controls.Add(saveButton);
+            AcceptButton = saveButton;
+        }
         layout.Controls.Add(actions, 0, 1);
         Controls.Add(layout);
 
-        AcceptButton = saveButton;
         CancelButton = cancelButton;
         UiAppearance.Apply(this);
     }

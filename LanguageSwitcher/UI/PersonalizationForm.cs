@@ -16,8 +16,8 @@ internal sealed class PersonalizationForm : Form
     private readonly SettingsButton _decisionAction = new("Применить", glyph: DialogGlyphs.Accept) { TabIndex = 3 };
     private readonly SettingsButton _dismiss = new("Отклонить", glyph: DialogGlyphs.Cancel) { TabIndex = 4 };
     private readonly SettingsButton _delete = new("Удалить сигнал", glyph: DialogGlyphs.Delete) { TabIndex = 5 };
-    private readonly SettingsButton _clear = new("Очистить всё", danger: true, glyph: DialogGlyphs.Delete) { TabIndex = 6 };
-    private readonly SettingsButton _close = new("Закрыть") { TabIndex = 7 };
+    private readonly SettingsButton _clear = new("Очистить всё…", danger: true, glyph: DialogGlyphs.Delete) { TabIndex = 6 };
+    private readonly SettingsButton _close = UiControlFactory.CreateCloseButton();
     private readonly Dictionary<string, string> _applicationPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Image> _applicationIcons = new(StringComparer.OrdinalIgnoreCase);
     private LearningDataSnapshot? _projectedSnapshot;
@@ -44,7 +44,7 @@ internal sealed class PersonalizationForm : Form
             }
         }
 
-        Text = "KL Corrector — персонализация";
+        Text = "KL Corrector — предложения по исправлению";
         Icon = AppIconProvider.ForWindow;
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(980, 720);
@@ -92,7 +92,7 @@ internal sealed class PersonalizationForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(UiSpacing.Normal),
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 5,
             Margin = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -101,10 +101,8 @@ internal sealed class PersonalizationForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
         var header = UiControlFactory.CreateDialogHeader(
-            "Персонализация",
+            "Предложения по исправлению",
             null,
             DialogGlyphs.Person);
         layout.Controls.Add(header, 0, 0);
@@ -141,13 +139,16 @@ internal sealed class PersonalizationForm : Form
         var actions = new TableLayoutPanel
         {
             AutoSize = true,
-            Dock = DockStyle.Fill,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Bottom,
             ColumnCount = 2,
             RowCount = 1,
+            Padding = new Padding(UiSpacing.Normal, UiSpacing.Small, UiSpacing.Normal, UiSpacing.Normal),
             Margin = Padding.Empty
         };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var dataActions = new FlowLayoutPanel
         {
@@ -172,13 +173,12 @@ internal sealed class PersonalizationForm : Form
         dataActions.Controls.Add(_clear);
         actions.Controls.Add(dataActions, 0, 0);
 
-        _close.DialogResult = DialogResult.Cancel;
-        _close.Margin = Padding.Empty;
+        _close.TabIndex = 7;
+        _close.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         actions.Controls.Add(_close, 1, 0);
-        layout.Controls.Add(actions, 0, 5);
 
         CancelButton = _close;
-        Controls.Add(layout);
+        Controls.AddRange([layout, actions]);
     }
 
     private Control CreateFilterRow(bool prioritizeProposals)
@@ -221,7 +221,7 @@ internal sealed class PersonalizationForm : Form
         _search.BorderStyle = BorderStyle.None;
         _search.PlaceholderText =
             "Поиск по слову или приложению…";
-        _search.AccessibleName = "Поиск по персонализации";
+        _search.AccessibleName = "Поиск по предложениям";
         _search.TabIndex = 0;
         _search.Margin = Padding.Empty;
         _search.TextChanged += (_, _) => LoadSignals();
@@ -635,8 +635,8 @@ internal sealed class PersonalizationForm : Form
 
         if (MessageBox.Show(
                 this,
-                "Удалить все сохранённые сигналы персонализации?",
-                "Очистить персонализацию",
+                "Удалить все примеры и основанные на них решения? Исключения и замены останутся.",
+                "Очистить предложения",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes)

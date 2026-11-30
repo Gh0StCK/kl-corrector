@@ -125,11 +125,14 @@ public sealed class MainForm : Form
 
     public event Action? HiddenToTray;
     internal event Action? PauseToggleRequested;
+    internal event Action? RuntimeStatusChanged;
     internal event Action<string>? StartupUpdateAvailable;
     internal event Func<VerifiedUpdateInstaller, bool>? VerifiedUpdateReady;
 
     internal event Action<ForegroundApplicationIdentity,
         UnverifiedInputChoice>? UnverifiedInputChoiceCompleted;
+
+    internal HeaderState RuntimeStatus { get; private set; } = HeaderState.Paused;
 
     protected override CreateParams CreateParams
     {
@@ -196,7 +199,7 @@ public sealed class MainForm : Form
             if (result.Version is not { } version) return;
             if (VerifiedUpdateReady is not null && _updateCheckService.CanInstall(result))
             {
-                if (!startup && HasPendingUpdateEdits())
+                if (!startup && HasPendingEdits())
                 {
                     ShowUpdateStatus("Завершите редактирование, затем проверьте снова.");
                 }
@@ -249,10 +252,11 @@ public sealed class MainForm : Form
         "После проверки KL Corrector закроется и откроется установщик.", "Обновление KL Corrector",
         MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
 
-    private bool HasPendingUpdateEdits() => _dirty || _exceptionsSettings.HasPendingDraft() ||
-        _replacementsSettings.HasPendingDraft();
+    private bool HasRuleDraft() => _exceptionsSettings.HasPendingDraft() || _replacementsSettings.HasPendingDraft();
 
-    private bool MayInstallAutomatically() => !HasPendingUpdateEdits() && _settingsStore.Current.AutoInstallUpdates;
+    private bool HasPendingEdits() => _dirty || HasRuleDraft();
+
+    private bool MayInstallAutomatically() => !HasPendingEdits() && _settingsStore.Current.AutoInstallUpdates;
 
     private async Task<bool> DownloadAndOfferUpdateAsync(UpdateCheckResult release, string? automaticDirectory, CancellationToken token)
     {
@@ -269,7 +273,7 @@ public sealed class MainForm : Form
                     "Не удалось скачать или проверить установщик. Ничего не запущено.");
                 return false;
             }
-            if (HasPendingUpdateEdits())
+            if (HasPendingEdits())
             {
                 ShowUpdateStatus("Обновление отложено: завершите редактирование.");
                 return false;
@@ -473,7 +477,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (eventArgs.CloseReason == CloseReason.UserClosing &&
+        if (eventArgs.CloseReason == CloseReason.UserClosing && !HasPendingEdits() &&
             !ConfirmApplicationExit())
         {
             eventArgs.Cancel = true;
@@ -695,7 +699,7 @@ public sealed class MainForm : Form
         _aboutSettings.ReleasePageRequested += OpenUpdateReleasePage;
 
         _footer.ImportRequested += ImportSettings;
-        _footer.ExportRequested += ExportSettings;
+        _footer.ExportRequested += () => ExportSettings(SelectExportPath);
         _footer.CancelChangesRequested += LoadSettings;
         _footer.SaveRequested += () => SaveSettings();
     }
@@ -941,16 +945,19 @@ public sealed class MainForm : Form
 
     private bool ResolveUnsavedChanges(string prompt)
     {
-        if (!_dirty)
+        var hasDraft = HasRuleDraft();
+        if (!_dirty && !hasDraft)
         {
             return true;
         }
 
-        using var dialog = new UnsavedChangesDialog(prompt);
+        using var dialog = new UnsavedChangesDialog(
+            hasDraft ? "Есть незавершённое правило. Выйти без сохранения изменений?" : prompt,
+            canSave: !hasDraft);
         dialog.ShowDialog(this);
         return dialog.Choice switch
         {
-            UnsavedChangesChoice.Save => SaveSettings(),
+            UnsavedChangesChoice.Save when !hasDraft => SaveSettings(),
             UnsavedChangesChoice.Discard => DiscardChanges(),
             _ => false
         };
@@ -1005,14 +1012,15 @@ public sealed class MainForm : Form
 
     private void ImportSettings()
     {
-        if (_dirty)
+        if (HasPendingEdits())
         {
             var discard = MessageBox.Show(
                 this,
                 "Импорт заменит несохранённые изменения. Продолжить?",
                 "Импорт настроек",
                 MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
             if (discard != DialogResult.Yes)
             {
                 return;
@@ -1047,29 +1055,29 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ExportSettings()
+    private string? SelectExportPath()
     {
-        if (_dirty && !SaveSettings())
-        {
-            return;
-        }
-
         using var dialog = new SaveFileDialog
         {
-            Title = "Экспорт настроек KL Corrector",
+            Title = "Экспорт сохранённых настроек KL Corrector",
             Filter = "JSON-файлы (*.json)|*.json",
             DefaultExt = "json",
             AddExtension = true,
-            FileName = "language-switcher-settings.json"
+            FileName = "kl-corrector-settings.json"
         };
-        if (dialog.ShowDialog(this) != DialogResult.OK)
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    internal void ExportSettings(Func<string?> selectPath)
+    {
+        if (selectPath() is not { } path)
         {
             return;
         }
 
         try
         {
-            _settingsStore.Export(dialog.FileName);
+            _settingsStore.Export(path);
         }
         catch (Exception exception) when (
             exception is ArgumentException or UnauthorizedAccessException or
@@ -1101,7 +1109,7 @@ public sealed class MainForm : Form
     {
         RunOnUiThread(() =>
         {
-            if (status.Contains(
+            if (status.StartsWith(
                     "Глобальный ввод активен",
                     StringComparison.OrdinalIgnoreCase))
             {
@@ -1113,17 +1121,22 @@ public sealed class MainForm : Form
             {
                 _controllerHasError = false;
             }
-            else if (status.Contains(
+            else if (status.StartsWith(
                          "Глобальный ввод недоступен",
                          StringComparison.OrdinalIgnoreCase) ||
                      status.StartsWith(
                          "Не удалось изменить состояние",
                          StringComparison.OrdinalIgnoreCase) ||
-                     status.Contains(
+                     status.StartsWith(
                          "Глобальный ввод остановлен:",
                          StringComparison.OrdinalIgnoreCase))
             {
                 _controllerHasError = true;
+            }
+            else
+            {
+                // A single operation can fail while the input controller is still healthy.
+                return;
             }
 
             RefreshHeader();
@@ -1133,12 +1146,15 @@ public sealed class MainForm : Form
     private void RefreshHeader()
     {
         _applicationsSettings.SetSavedSettings(_settingsStore.Current);
-        _header.SetStatus(
-            _controllerHasError
-                ? HeaderState.Error
-                : _globalInputController.IsRunning
-                    ? HeaderState.Running
-                    : HeaderState.Paused);
+        var status = _controllerHasError
+            ? HeaderState.Error
+            : _globalInputController.IsRunning ? HeaderState.Running : HeaderState.Paused;
+        _header.SetStatus(status);
+        if (RuntimeStatus != status)
+        {
+            RuntimeStatus = status;
+            RuntimeStatusChanged?.Invoke();
+        }
     }
 
     private void UpdateApplicationsNavigationTitle(int pendingCount)

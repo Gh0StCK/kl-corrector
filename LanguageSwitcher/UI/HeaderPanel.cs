@@ -68,20 +68,30 @@ internal sealed class HeaderPanel : TableLayoutPanel
 
     public event Action? PauseToggleRequested;
 
+    internal static string GetStatusText(HeaderState state) => state switch
+    {
+        HeaderState.Running => "Работает",
+        HeaderState.Error => "Ошибка",
+        _ => "На паузе"
+    };
+
+    internal static string GetPauseCommandText(HeaderState state) => state switch
+    {
+        HeaderState.Running => "Пауза",
+        HeaderState.Error => "Повторить",
+        _ => "Продолжить"
+    };
+
     public void SetStatus(HeaderState state)
     {
-        (_stateText.Text, _stateDot.ForeColor) = state switch
+        _stateText.Text = GetStatusText(state);
+        _stateDot.ForeColor = state switch
         {
-            HeaderState.Running => ("Работает", UiColors.Running),
-            HeaderState.Error => ("Ошибка", UiColors.Error),
-            _ => ("На паузе", UiColors.Paused)
+            HeaderState.Running => UiColors.Running,
+            HeaderState.Error => UiColors.Error,
+            _ => UiColors.Paused
         };
-        _pause.Text = state switch
-        {
-            HeaderState.Running => "Пауза",
-            HeaderState.Error => "Повторить",
-            _ => "Продолжить"
-        };
+        _pause.Text = GetPauseCommandText(state);
         _stateLine.BackColor = state == HeaderState.Running
             ? UiColors.SuccessSurface : UiColors.Sidebar;
     }

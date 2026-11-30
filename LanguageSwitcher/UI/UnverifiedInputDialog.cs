@@ -25,7 +25,7 @@ internal sealed class UnverifiedInputDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(620, canAllow ? 245 : 285);
-        Font = new Font("Segoe UI", 9.5F);
+        Font = UiFonts.CreateBody();
         Padding = new Padding(UiSpacing.Large);
 
         var layout = new TableLayoutPanel
@@ -72,16 +72,16 @@ internal sealed class UnverifiedInputDialog : Form
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var allow = UiControlFactory.CreateButton("Разрешить");
+        var allow = new SettingsButton("Разрешить");
         allow.Enabled = canAllow;
         allow.Click += (_, _) => Complete(
             UnverifiedInputChoice.Allow,
             DialogResult.Yes);
-        var block = UiControlFactory.CreateButton("Блокировать");
+        var block = new SettingsButton("Блокировать");
         block.Click += (_, _) => Complete(
             UnverifiedInputChoice.Block,
             DialogResult.No);
-        var later = UiControlFactory.CreateButton("Не сейчас");
+        var later = new SettingsButton("Не сейчас");
         later.DialogResult = DialogResult.Cancel;
 
         allow.Margin = new Padding(0, 0, UiSpacing.Small, 0);

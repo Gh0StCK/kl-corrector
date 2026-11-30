@@ -49,7 +49,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _aboutItem = new();
     private readonly ToolStripMenuItem _exitItem = new();
 
-    private bool _hasError;
     private bool _exitRequested;
     private bool _resourcesDisposed;
     private bool _trayHintShown;
@@ -250,7 +249,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _accessReminderTimer.Tick += OnAccessReminderTimerTick;
         _focusLossNotificationTimer.Tick +=
             OnFocusLossNotificationTimerTick;
-        _globalInputController.StatusChanged += OnControllerStatusChanged;
+        _mainForm.RuntimeStatusChanged += RefreshTrayState;
         _globalInputController.LastCorrectionChanged += OnLastCorrectionChanged;
         _globalInputController.UnverifiedInputContextBlocked +=
             OnUnverifiedInputContextBlocked;
@@ -303,11 +302,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         try
         {
             _globalInputController.Start();
-            _hasError = false;
         }
         catch (Exception exception)
         {
-            _hasError = true;
             _diagnosticLog.Error("KeyboardHookStartFailed", exception);
             _mainForm.ShowGlobalStatus(
                 $"Глобальный ввод недоступен: {exception.Message}");
@@ -331,25 +328,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (_globalInputController.IsRunning)
             {
                 _globalInputController.Stop();
-                _hasError = false;
                 _diagnosticLog.Info(fromSettings ? "ApplicationPausedFromSettings" : "ApplicationPausedFromTray");
             }
             else
             {
                 _globalInputController.Start();
-                _hasError = false;
                 _diagnosticLog.Info(fromSettings ? "ApplicationResumedFromSettings" : "ApplicationResumedFromTray");
             }
         }
         catch (Exception exception)
         {
-            _hasError = true;
             _diagnosticLog.Error(fromSettings ? "SettingsPauseToggleFailed" : "TrayPauseToggleFailed", exception);
             _mainForm.ShowGlobalStatus(
                 $"Не удалось изменить состояние: {exception.Message}");
         }
 
-        RefreshTrayState();
     }
 
     private void ToggleAutomaticCorrection()
@@ -820,25 +813,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             ToolTipIcon.Info);
     }
 
-    private void OnControllerStatusChanged(string status)
-    {
-        RunOnUiThread(() =>
-        {
-            if (status.Contains("активен", StringComparison.OrdinalIgnoreCase))
-            {
-                _hasError = false;
-            }
-            else if (status.Contains("не удалось", StringComparison.OrdinalIgnoreCase) ||
-                     status.Contains("недоступен", StringComparison.OrdinalIgnoreCase) ||
-                     status.Contains("остановлен:", StringComparison.OrdinalIgnoreCase))
-            {
-                _hasError = true;
-            }
-
-            RefreshTrayState();
-        });
-    }
-
     private void OnLastCorrectionChanged(string summary)
     {
         RunOnUiThread(() =>
@@ -863,15 +837,11 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var running = _globalInputController.IsRunning;
-        var stateText = _hasError
-            ? "ошибка"
-            : running
-                ? "включён"
-                : "приостановлен";
+        var status = _mainForm.RuntimeStatus;
+        var stateText = HeaderPanel.GetStatusText(status);
 
         _statusItem.Text = $"KL Corrector — {stateText}";
-        _pauseItem.Text = running ? "Приостановить" : "Возобновить";
+        _pauseItem.Text = HeaderPanel.GetPauseCommandText(status);
         _automaticCorrectionItem.Checked =
             _globalInputController.AutomaticCorrectionsEnabled;
 
@@ -992,7 +962,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _accessReminderTimer.Tick -= OnAccessReminderTimerTick;
         _focusLossNotificationTimer.Tick -=
             OnFocusLossNotificationTimerTick;
-        _globalInputController.StatusChanged -= OnControllerStatusChanged;
+        _mainForm.RuntimeStatusChanged -= RefreshTrayState;
         _globalInputController.LastCorrectionChanged -= OnLastCorrectionChanged;
         _globalInputController.UnverifiedInputContextBlocked -=
             OnUnverifiedInputContextBlocked;

@@ -12,8 +12,8 @@ internal sealed class UsageStatisticsForm : Form
     private readonly TabControl _metricTabs = new();
     private readonly DataGridView _grid = new();
     private readonly Label _metricExplanation = UiControlFactory.CreateHelpLabel(string.Empty);
-    private readonly SettingsButton _clear = new("Очистить статистику", danger: true, glyph: DialogGlyphs.Delete);
-    private readonly SettingsButton _close = new("Закрыть");
+    private readonly SettingsButton _clear = new("Очистить статистику…", danger: true, glyph: DialogGlyphs.Delete);
+    private readonly SettingsButton _close = UiControlFactory.CreateCloseButton();
     private readonly Label _sessionsValue = new() { AccessibleName = "Запусков программы" };
     private readonly Label _runtimeValue = new() { AccessibleName = "Накопленное время работы" };
     private readonly Label _analyzedValue = new() { AccessibleName = "Проанализировано слов" };
@@ -273,7 +273,7 @@ internal sealed class UsageStatisticsForm : Form
         row.Controls.Add(periodField);
 
         _collectionEnabled.AutoSize = true;
-        _collectionEnabled.Text = "Собирать локальную статистику";
+        _collectionEnabled.Text = "Собирать статистику (применяется сразу)";
         _collectionEnabled.TabIndex = 1;
         _collectionEnabled.Anchor = AnchorStyles.Left;
         _collectionEnabled.Margin = new Padding(0, 0, UiSpacing.Large, 3);
@@ -412,16 +412,11 @@ internal sealed class UsageStatisticsForm : Form
 
         _clear.TabIndex = 3;
         _clear.Margin = Padding.Empty;
-        _clear.MinimumSize = new Size(0, 34);
         _clear.Anchor = AnchorStyles.Left;
         _clear.Click += (_, _) => ClearStatistics();
         actions.Controls.Add(_clear, 0, 0);
 
         _close.TabIndex = 4;
-        _close.Margin = Padding.Empty;
-        _close.MinimumSize = new Size(104, 34);
-        _close.Anchor = AnchorStyles.Right;
-        _close.DialogResult = DialogResult.Cancel;
         actions.Controls.Add(_close, 1, 0);
         return actions;
     }

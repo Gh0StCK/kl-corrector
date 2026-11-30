@@ -124,7 +124,7 @@ internal sealed class SettingsFooterControl : UserControl
             image: null,
             (_, _) => ImportRequested?.Invoke());
         _dataMenu.Items.Add(
-            "Экспортировать настройки…",
+            "Экспортировать сохранённые настройки…",
             image: null,
             (_, _) => ExportRequested?.Invoke());
     }

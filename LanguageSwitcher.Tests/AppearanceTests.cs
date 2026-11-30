@@ -144,6 +144,97 @@ internal static class AppearanceTests
             "The journal is missing in beta or exposed without beta diagnostics.");
     });
 
+    internal static void NavigationArrowsStartAtFocusedPage() => WithWindow((form, _, _, _) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        var applications = navigation.PageButtons.Single(button => button.Text == "Приложения");
+        applications.Select();
+        Require(applications.Focused && navigation.SelectedPageTitle == "Общие",
+            "The fixture must focus another page without selecting it.");
+        var inputKey = typeof(Control).GetMethod("IsInputKey", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Require(inputKey.Invoke(applications, [Keys.Down]) is true, "The Down key must reach the page button.");
+        var key = new KeyEventArgs(Keys.Down);
+        typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(applications, [key]);
+        Require(key.Handled && navigation.SelectedPageTitle == "Исключения" && navigation.SelectedPageButton!.Focused,
+            "Down must select and focus the next visible page after the focused button.");
+    });
+
+    internal static void OpeningUpdatesRevealsNavigationSelection() => WithWindow((form, _, _, _) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        var toggle = Descendants(navigation).OfType<Button>()
+            .Single(button => button.AccessibleName == "Свернуть раздел Информация");
+        toggle.PerformClick();
+        Require(!navigation.PageButtons.Single(button => button.Text == "О программе").Visible,
+            "The category did not collapse.");
+        form.ShowUpdateSettings();
+        Require(navigation.SelectedPageButton is { Visible: true, Text: "О программе" },
+            "Opening updates from outside settings must also reveal its selected navigation item.");
+    });
+
+    internal static void ExitingPreservesUnfinishedRuleOnCancel() => WithWindow((form, _, _, _) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(button => button.Text == "Исключения").PerformClick();
+        var input = Descendants(navigation.CurrentPageContent!).OfType<TextBox>().Single();
+        input.Text = "черновик";
+        var dialogSeen = false;
+        var saveOffered = false;
+        using var dismiss = new System.Windows.Forms.Timer { Interval = 20 };
+        dismiss.Tick += (_, _) =>
+        {
+            if (Application.OpenForms.OfType<UnsavedChangesDialog>().SingleOrDefault() is not { } dialog) return;
+            dialogSeen = true;
+            saveOffered = dialog.AcceptButton is not null && dialog.AcceptButton != dialog.CancelButton;
+            dialog.CancelButton!.PerformClick();
+        };
+        dismiss.Start();
+        var exited = form.PrepareForApplicationExit();
+        Require(dialogSeen && !exited && !saveOffered && input.Text == "черновик",
+            "A draft must be protected on exit. Cancel keeps the text; Save cannot silently skip it.");
+    });
+
+    internal static void ExportDoesNotApplyPendingChanges() => WithWindow((form, store, _, directory) =>
+    {
+        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
+        var save = Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton;
+        dark.Checked = true;
+        Require(save.Enabled && !store.Current.UseDarkTheme, "The theme change must be pending before export.");
+        form.ExportSettings(() => null);
+        Require(save.Enabled && !store.Current.UseDarkTheme, "Cancelling export must not apply the theme.");
+        var path = Path.Combine(directory, "export.json");
+        form.ExportSettings(() => path);
+        Require(File.Exists(path), "The file with saved settings was not exported.");
+        using var exported = JsonDocument.Parse(File.ReadAllText(path));
+        Require(!exported.RootElement.GetProperty("UseDarkTheme").GetBoolean() && save.Enabled && !store.Current.UseDarkTheme,
+            "Export must copy the saved settings without applying pending edits.");
+    });
+
+    internal static void LeavingHotkeyCaptureClearsTemporaryWarning() => WithWindow((form, _, _, _) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(button => button.Text == "Горячие клавиши").PerformClick();
+        var fields = Descendants(navigation.CurrentPageContent!).OfType<HotkeyCaptureTextBox>().ToArray();
+        Require(fields.Length == 2, "The page must expose two capture fields.");
+        var previous = fields[0].Text;
+        fields[0].Select();
+        typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(fields[0], [new KeyEventArgs(Keys.A)]);
+        Require(fields[0].BackColor == UiColors.ErrorSurface, "Invalid test key was not shown as a capture warning.");
+        fields[1].Select();
+        Require(fields[0].Text == previous && fields[0].BackColor == UiColors.Surface,
+            "Leaving capture restores the saved gesture and must clear its temporary warning.");
+
+        fields[0].Select();
+        var onKeyDown = typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        onKeyDown.Invoke(fields[0], [new KeyEventArgs(Keys.Control | Keys.F8)]);
+        onKeyDown.Invoke(fields[0], [new KeyEventArgs(Keys.A)]);
+        fields[1].Select();
+        Require(fields[0].Gesture is { VirtualKeyCode: 0x77 } && fields[0].BackColor == UiColors.Surface,
+            "Leaving a committed valid gesture must clear a later temporary warning too.");
+    });
+
     internal static void OrdinaryEditsDoNotReapplyTheme() => WithWindow((form, _, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
@@ -506,6 +597,12 @@ internal static class AppearanceTests
                         CheckReferenceFields(dialog);
                         Require(dialog.FormBorderStyle == FormBorderStyle.FixedDialog && !dialog.MaximizeBox,
                             "Auxiliary windows must remain fixed-size.");
+                        var close = dialog.CancelButton as SettingsButton;
+                        Require(close is { Visible: true, Text: "Закрыть" } && dialog.AcceptButton is null,
+                            $"{dialog.Text}: Escape closes the window, but Enter must not close it by default.");
+                        var bounds = dialog.RectangleToClient(close!.RectangleToScreen(close.ClientRectangle));
+                        Require(dialog.ClientSize.Height - bounds.Bottom <= UiSpacing.Large + 4,
+                            $"{dialog.Text}: Close drifts away from the bottom of the window.");
                         CaptureReference(dialog, $"{index + 7:00}-{(dark ? "dark" : "light")}");
                         dialog.Hide();
                     }

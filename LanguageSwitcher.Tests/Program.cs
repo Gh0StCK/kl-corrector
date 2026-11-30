@@ -3965,8 +3965,8 @@ var tests = new (string Name, Action Run)[]
                 Application.DoEvents();
                 var descendants = Descendants(form).ToArray();
                 True(descendants.OfType<Label>().Any(label =>
-                        label.Visible && label.Text == "Персонализация"),
-                    "personalization shows an in-window title");
+                        label.Visible && label.Text == "Предложения по исправлению"),
+                    "the suggestions dialog keeps the same name as its settings card");
                 True(descendants.OfType<Label>().Any(label =>
                         label.Visible && label.Text == "Как это работает"),
                     "personalization shows the rule explanation in a separate block");
@@ -4265,7 +4265,7 @@ var tests = new (string Name, Action Run)[]
                     descendants
                         .OfType<Button>()
                         .Single(button =>
-                            button.Text == "Очистить всё")
+                            button.Text == "Очистить всё…")
                         .Enabled,
                     "clear all stays available when a filter hides rows");
 
@@ -4534,7 +4534,7 @@ var tests = new (string Name, Action Run)[]
                 var clear = descendants
                     .OfType<Button>()
                     .Single(button =>
-                        button.Text == "Очистить статистику");
+                        button.Text == "Очистить статистику…");
 
                 var analyzed = descendants.OfType<Label>().Single(label =>
                     label.AccessibleName == "Проанализировано слов");
@@ -4901,6 +4901,11 @@ var tests = new (string Name, Action Run)[]
     ("Settings update check times out safely", UpdateCheckTests.TreatsTimeoutAsUnavailable),
     ("Settings update check cancels when the window is disposed", AppearanceTests.ClosingCancelsPendingUpdateCheck),
     ("Settings quick actions and secondary pages are reachable without saving", AppearanceTests.SettingsExposeQuickActionsWithoutSaving),
+    ("Settings keyboard arrows follow the focused navigation item", AppearanceTests.NavigationArrowsStartAtFocusedPage),
+    ("Settings opening updates reveals the selected navigation item", AppearanceTests.OpeningUpdatesRevealsNavigationSelection),
+    ("Settings exit protects unfinished rule drafts", AppearanceTests.ExitingPreservesUnfinishedRuleOnCancel),
+    ("Settings export never applies pending changes", AppearanceTests.ExportDoesNotApplyPendingChanges),
+    ("Settings hotkey capture clears temporary warning when leaving", AppearanceTests.LeavingHotkeyCaptureClearsTemporaryWarning),
     ("Settings visual reference reaches auxiliary windows", AppearanceTests.ReferenceStyleReachesAuxiliaryWindows),
     ("Settings navigation reports section switch timing", AppearanceTests.ReportNavigationTiming),
     ("Settings navigation avoids rebuilding General repeatedly", AppearanceTests.NavigationDoesNotRebuildGeneralRepeatedly),

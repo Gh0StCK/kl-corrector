@@ -367,6 +367,7 @@ internal sealed class SettingsNavigationControl : UserControl
         NavigationPageEntry page,
         bool moveFocus)
     {
+        SetCategoryExpanded(page.Category, expanded: true);
         if (_selectedPage is not null &&
             !ReferenceEquals(_selectedPage, page))
         {
@@ -459,7 +460,7 @@ internal sealed class SettingsNavigationControl : UserControl
         object? sender,
         KeyEventArgs eventArgs)
     {
-        if (!NavigateByKey(eventArgs.KeyCode))
+        if (eventArgs.Modifiers != Keys.None || !NavigateByKey(eventArgs.KeyCode, sender as Button))
         {
             return;
         }
@@ -468,7 +469,7 @@ internal sealed class SettingsNavigationControl : UserControl
         eventArgs.SuppressKeyPress = true;
     }
 
-    private bool NavigateByKey(Keys keyCode)
+    private bool NavigateByKey(Keys keyCode, Button? focusedButton = null)
     {
         if (keyCode is not (
                 Keys.Up or Keys.Down or Keys.Home or Keys.End))
@@ -484,9 +485,9 @@ internal sealed class SettingsNavigationControl : UserControl
             return true;
         }
 
-        var currentIndex = Array.IndexOf(
-            visiblePages,
-            _selectedPage);
+        var currentIndex = focusedButton is null
+            ? Array.IndexOf(visiblePages, _selectedPage)
+            : Array.FindIndex(visiblePages, page => ReferenceEquals(page.Button, focusedButton));
         var targetIndex = keyCode switch
         {
             Keys.Home => 0,
@@ -690,6 +691,9 @@ internal sealed class SettingsNavigationControl : UserControl
 
     private sealed class NavigationButton(string? symbol) : Button
     {
+        protected override bool IsInputKey(Keys keyData) =>
+            keyData is Keys.Up or Keys.Down or Keys.Home or Keys.End || base.IsInputKey(keyData);
+
         protected override void OnPaint(PaintEventArgs eventArgs)
         {
             base.OnPaint(eventArgs);

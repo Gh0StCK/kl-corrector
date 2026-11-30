@@ -209,11 +209,10 @@ internal sealed class RecognitionJournalForm : Form
         actions.Controls.Add(storageActions, 0, 0);
 
         var dialogActions = CreateActionGroup();
-        var close = new SettingsButton("Закрыть") { DialogResult = DialogResult.Cancel, Margin = Padding.Empty };
+        var close = UiControlFactory.CreateCloseButton();
         dialogActions.Controls.AddRange([_reportLastFailure, close]);
         actions.Controls.Add(dialogActions, 2, 0);
         Controls.AddRange([scroll, actions]);
-        AcceptButton = close;
         CancelButton = close;
         _refresh.Tick += (_, _) => RefreshStatus();
         _refresh.Start();
