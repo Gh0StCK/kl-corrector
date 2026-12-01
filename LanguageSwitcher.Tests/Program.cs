@@ -2911,8 +2911,20 @@ var tests = new (string Name, Action Run)[]
             AutoStartService.IsCommandForExecutable(
                 "\"C:\\Program Files\\Language Switcher\\" +
                 "LanguageSwitcher.exe\"",
-                current),
+                current, out var needsMigration),
             "quoted current executable");
+        True(needsMigration, "saving the existing legacy registration should mark it for replacement");
+        True(
+            AutoStartService.IsCommandForExecutable(
+                "\"C:\\Program Files\\Language Switcher\\LanguageSwitcher.exe\" --autostart",
+                current, out needsMigration),
+            "the background startup command still identifies the installed executable");
+        False(needsMigration, "the already migrated registration must not be rewritten");
+        False(
+            AutoStartService.IsCommandForExecutable(
+                "\"C:\\Program Files\\Language Switcher\\LanguageSwitcher.exe\" --show-settings",
+                current),
+            "a shortcut that opens settings is not the background startup command");
         True(
             AutoStartService.IsCommandForExecutable(
                 @"C:\LanguageSwitcher\LanguageSwitcher.exe",
@@ -7367,24 +7379,43 @@ var tests = new (string Name, Action Run)[]
         GreaterOrEqualInt(scaled.minimumHotkeyWidth, 175);
         GreaterOrEqualInt(scaled.CheckedCount, 19);
     }),
-    ("Second instance activates the primary instance", () =>
+    ("Second instance forwards manual requests but not a background startup", () =>
     {
         var instanceName =
             $"LanguageSwitcher.Tests.{Guid.NewGuid():N}";
+        using var activations = new System.Collections.Concurrent.BlockingCollection<LaunchIntent>();
         using var primary = new SingleInstanceCoordinator(instanceName);
         using var secondary = new SingleInstanceCoordinator(instanceName);
-        using var activationReceived = new ManualResetEventSlim();
 
         True(primary.IsPrimaryInstance, "first instance is primary");
         False(secondary.IsPrimaryInstance, "second instance is secondary");
 
-        primary.ActivationRequested += activationReceived.Set;
+        primary.ActivationRequested += activations.Add;
         primary.StartListening();
-        secondary.NotifyPrimaryInstance();
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent(["--autostart"]));
+        False(activations.TryTake(out _, 150), "background startup must not publish a window activation");
 
-        True(
-            activationReceived.Wait(TimeSpan.FromSeconds(2)),
-            "primary instance received activation");
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent(["--show-settings"]));
+        True(activations.TryTake(out var explicitIntent, 2000), "primary received an explicit shortcut request");
+        EqualValue(LaunchIntent.ShowSettings, explicitIntent);
+
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent([]));
+        True(activations.TryTake(out var normalIntent, 2000), "primary received a legacy launch request");
+        EqualValue(LaunchIntent.Normal, normalIntent);
+    }),
+    ("Startup window suppresses early duplicate but allows explicit opening", () =>
+    {
+        var afterNineSeconds = TimeSpan.FromSeconds(9);
+        False(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, true, afterNineSeconds),
+            "duplicate observed during sign-in must stay in the tray");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.ShowSettings, true, afterNineSeconds),
+            "explicit shortcut opens immediately in the same interval");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, false, afterNineSeconds),
+            "do not block a normal activation after an initially visible start");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, true, TimeSpan.FromSeconds(20)),
+            "normal repeated launches still open a running app after the startup interval");
+        False(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Background, true, TimeSpan.FromMinutes(1)),
+            "a marked background relaunch never opens settings");
     }),
     ("Input keyboard matrix covers Russian and Latin QWERTY keys", () =>
         InputScenarioMatrix.ValidateKeyboardMatrix()),

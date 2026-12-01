@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.9.0-beta.7"
+  #define MyAppVersion "0.9.0-beta.8"
 #endif
 
 #ifndef MyAppFileVersion
@@ -16,6 +16,7 @@
 
 #define MyAppName "KL Corrector"
 #define MyAppExeName "KL-Corrector.exe"
+#define MyAppShowSettingsArgument "--show-settings"
 #define LegacyExeName "LanguageSwitcher.exe"
 #define MyAppUninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{5BF952C9-9D54-45AB-8A7B-5ED7103907C2}_is1"
 
@@ -57,8 +58,8 @@ Name: "desktopicon"; Description: "Создать значок на рабоче
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "{#MyAppShowSettingsArgument}"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "{#MyAppShowSettingsArgument}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить {#MyAppName}"; Flags: nowait postinstall skipifsilent
@@ -324,7 +325,7 @@ begin
     OldArgs := OldShortcut.Arguments;
     NewArgs := NewShortcut.Arguments;
     if (CompareText(OldTarget, AppPath) = 0) and (CompareText(NewTarget, AppPath) = 0) and
-       (OldArgs = '') and (NewArgs = '') then
+       (OldArgs = '') and (NewArgs = '{#MyAppShowSettingsArgument}') then
       if not DeleteFile(OldPath) then
         Log('The legacy Start menu shortcut could not be removed.');
   except
@@ -341,7 +342,7 @@ begin
       HKCU,
       'Software\Microsoft\Windows\CurrentVersion\Run',
       '{#MyAppName}',
-      '"' + ExpandConstant('{app}\{#MyAppExeName}') + '"');
+      '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" --autostart');
   if CurStep = ssDone then
   begin
     RemoveLegacyStartMenuShortcut();

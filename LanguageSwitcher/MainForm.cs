@@ -848,12 +848,12 @@ public sealed class MainForm : Form
         {
             Validate();
             var settings = CollectSettings();
-            previousAutoStart = _autoStartService.IsEnabled();
+            previousAutoStart = _autoStartService.IsEnabled(out var needsStartupMigration);
 
             _settingsStore.Save(settings);
             settingsWereSaved = true;
 
-            if (previousAutoStart.Value != requestedAutoStart)
+            if (previousAutoStart.Value != requestedAutoStart || (requestedAutoStart && needsStartupMigration))
             {
                 _autoStartService.SetEnabled(requestedAutoStart);
             }

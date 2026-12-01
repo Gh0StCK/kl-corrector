@@ -15,6 +15,9 @@ namespace LanguageSwitcher;
 
 public sealed class TrayApplicationContext : ApplicationContext
 {
+    private static readonly TimeSpan StartupActivationGracePeriod = TimeSpan.FromSeconds(20);
+    private readonly long _startupTimestamp;
+    private readonly bool _startedHidden;
     private readonly DiagnosticLog _diagnosticLog = new();
     private readonly UsageStatisticsStore _usageStatisticsStore;
     private readonly CrashReportCollector _crashReportCollector;
@@ -60,7 +63,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     internal TrayApplicationContext(
         CrashReportCollector crashReportCollector,
-        bool skipAutomaticUpdate = false)
+        bool skipAutomaticUpdate = false,
+        bool showSettings = false)
     {
         _crashReportCollector = crashReportCollector
             ?? throw new ArgumentNullException(
@@ -97,13 +101,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         SubscribeToEvents();
         WriteApplicationStartedEvent();
 
-        var startsHidden =
-            _userSettingsStore.Current.StartMinimizedToTray;
+        _startedHidden = _userSettingsStore.Current.StartMinimizedToTray && !showSettings;
         InitializeMainWindowVisibility(
             this,
             _mainForm,
-            startsHidden);
-        if (startsHidden)
+            _startedHidden);
+        _startupTimestamp = Stopwatch.GetTimestamp();
+        if (_startedHidden)
         {
             _diagnosticLog.Info("MainWindowStartedHiddenToTray");
         }
@@ -127,8 +131,18 @@ public sealed class TrayApplicationContext : ApplicationContext
         base.ExitThreadCore();
     }
 
-    public void HandleExternalActivation()
+    internal static bool ShouldShowWindowForActivation(LaunchIntent intent, bool startedHidden, TimeSpan sinceStartup) =>
+        intent != LaunchIntent.Background &&
+        (intent == LaunchIntent.ShowSettings || !startedHidden || sinceStartup >= StartupActivationGracePeriod);
+
+    internal void HandleExternalActivation(LaunchIntent intent)
     {
+        if (!ShouldShowWindowForActivation(intent, _startedHidden, Stopwatch.GetElapsedTime(_startupTimestamp)))
+        {
+            _diagnosticLog.Info("StartupWindowActivationSuppressed");
+            return;
+        }
+
         RunOnUiThread(() =>
         {
             _mainForm.ShowFromTray();

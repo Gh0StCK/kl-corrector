@@ -13,12 +13,15 @@ public sealed class AutoStartService
         @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "KL Corrector";
 
-    public bool IsEnabled()
+    public bool IsEnabled() => IsEnabled(out _);
+
+    internal bool IsEnabled(out bool needsMigration)
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
         return IsCommandForExecutable(
             key?.GetValue(ValueName) as string,
-            Application.ExecutablePath);
+            Application.ExecutablePath,
+            out needsMigration);
     }
 
     public void SetEnabled(bool enabled)
@@ -33,7 +36,7 @@ public sealed class AutoStartService
         {
             key.SetValue(
                 ValueName,
-                QuoteExecutablePath(Application.ExecutablePath),
+                QuoteExecutablePath(Application.ExecutablePath) + " " + Program.AutomaticStartupArgument,
                 RegistryValueKind.String);
         }
         else
@@ -50,9 +53,15 @@ public sealed class AutoStartService
 
     internal static bool IsCommandForExecutable(
         string? command,
-        string executablePath)
+        string executablePath) => IsCommandForExecutable(command, executablePath, out _);
+
+    internal static bool IsCommandForExecutable(
+        string? command,
+        string executablePath,
+        out bool needsMigration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+        needsMigration = false;
 
         if (string.IsNullOrWhiteSpace(command))
         {
@@ -60,6 +69,16 @@ public sealed class AutoStartService
         }
 
         var configured = command.Trim();
+        var startupSuffix = " " + Program.AutomaticStartupArgument;
+        var tagged = configured.EndsWith(startupSuffix, StringComparison.Ordinal);
+        if (tagged)
+        {
+            configured = configured[..^startupSuffix.Length].TrimEnd();
+            if (configured.Length == 0)
+            {
+                return false;
+            }
+        }
         string configuredPath;
 
         if (configured[0] == '"')
@@ -90,10 +109,12 @@ public sealed class AutoStartService
 
         try
         {
-            return string.Equals(
+            var matches = string.Equals(
                 Path.GetFullPath(configuredPath),
                 Path.GetFullPath(expectedPath),
                 StringComparison.OrdinalIgnoreCase);
+            needsMigration = matches && !tagged;
+            return matches;
         }
         catch (Exception exception)
             when (exception is ArgumentException or
