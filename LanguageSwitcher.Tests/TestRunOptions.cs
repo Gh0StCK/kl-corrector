@@ -118,7 +118,7 @@ internal sealed record TestRunOptions(
         Console.WriteLine("  --context <ru|en|none>  Optional language hint for --probe.");
         Console.WriteLine("  --help                  Show this help.");
         Console.WriteLine("  --live-input            Opt-in real keyboard test in its own editor; close LanguageSwitcher first.");
-        Console.WriteLine("  --live-dpi              Opt-in settings window round trip across existing monitors.");
+        Console.WriteLine("  --live-dpi              Opt-in round trip across monitors without changing the app's layout DPI.");
         Console.WriteLine();
         Console.WriteLine("Groups: " + string.Join(", ", TestGroups.All));
         Console.WriteLine("No options still runs the authoritative full suite.");

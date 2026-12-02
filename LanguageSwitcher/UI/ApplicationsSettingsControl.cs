@@ -651,7 +651,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
             WrapContents = true,
             Margin = Padding.Empty
         };

@@ -150,6 +150,7 @@ public sealed class MainForm : Form
 
     public void ShowFromTray()
     {
+        var restoring = !Visible || WindowState == FormWindowState.Minimized;
         if (!Visible)
         {
             Show();
@@ -160,6 +161,7 @@ public sealed class MainForm : Form
             WindowState = FormWindowState.Normal;
         }
 
+        if (restoring) FitToWorkingArea();
         RefreshApplicationChoices();
         RefreshHeader();
         Activate();
@@ -494,6 +496,35 @@ public sealed class MainForm : Form
         {
             _allowApplicationExit = true;
         }
+    }
+
+    protected override void OnLoad(EventArgs eventArgs)
+    {
+        base.OnLoad(eventArgs);
+        FitToWorkingArea();
+    }
+
+    protected override void OnResizeEnd(EventArgs eventArgs)
+    {
+        // WinForms raises this after moving as well as after resizing.
+        FitToWorkingArea();
+        base.OnResizeEnd(eventArgs);
+    }
+
+    private void FitToWorkingArea()
+    {
+        if (!IsHandleCreated || WindowState != FormWindowState.Normal) return;
+
+        var work = Screen.FromHandle(Handle).WorkingArea;
+        var current = Bounds;
+        if (work.Contains(current)) return;
+
+        var width = Math.Max(MinimumSize.Width, Math.Min(current.Width, work.Width));
+        var height = Math.Max(MinimumSize.Height, Math.Min(current.Height, work.Height));
+        var left = Math.Clamp(current.Left, work.Left, Math.Max(work.Left, work.Right - width));
+        var top = Math.Clamp(current.Top, work.Top, Math.Max(work.Top, work.Bottom - height));
+        var fitted = new Rectangle(left, top, width, height);
+        if (fitted != current) Bounds = fitted;
     }
 
     protected override void OnResize(EventArgs eventArgs)

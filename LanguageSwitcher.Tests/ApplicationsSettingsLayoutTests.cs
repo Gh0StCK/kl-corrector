@@ -29,6 +29,10 @@ internal static class ApplicationsSettingsLayoutTests
                 .ToArray();
             if (buttons.Length != 2)
                 throw new InvalidOperationException("Application profile actions are missing.");
+            var searchFrame = Descendants(applications).OfType<TextBox>()
+                .Single(control => control.AccessibleName == "Поиск по профилям приложений").Parent!;
+            var filter = Descendants(applications).OfType<ComboBox>()
+                .Single(control => control.AccessibleName == "Фильтр доступа");
 
             foreach (var width in new[] { 790, 520, 900, 520 })
             {
@@ -58,6 +62,13 @@ internal static class ApplicationsSettingsLayoutTests
                     throw new InvalidOperationException($"scale={scale}, width={width}: application actions overlap.");
                 if (width == 900 && bounds[0].Top != bounds[1].Top)
                     throw new InvalidOperationException($"scale={scale}: application actions did not return to one row.");
+                if (width == 900)
+                {
+                    var searchCenter = form.PointToClient(searchFrame.PointToScreen(new Point(0, searchFrame.Height / 2)));
+                    var filterCenter = form.PointToClient(filter.PointToScreen(new Point(0, filter.Height / 2)));
+                    if (Math.Abs(searchCenter.Y - filterCenter.Y) > 1)
+                        throw new InvalidOperationException($"scale={scale}: search and filter centers are not aligned ({searchCenter.Y} vs {filterCenter.Y}).");
+                }
                 var fields = Descendants(applications)
                     .Where(control => control.Visible && (control is TextBox or ComboBox ||
                         control.AccessibleName == "Обновить обнаруженные приложения"))

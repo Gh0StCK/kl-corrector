@@ -17,24 +17,78 @@ internal static class AppearanceTests
     // Explicit opt-in: moves only our synthetic settings window, never changes display settings.
     internal static int RunLiveDpi()
     {
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        var differentDpi = false;
+        var physicalScaleChanged = false;
         try
         {
+            // Use the DPI mode of the compiled app, not the test runner.
+            typeof(MainForm).Assembly.GetType("ApplicationConfiguration", throwOnError: true)!
+                .GetMethod("Initialize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, null);
+
             WithWindow((form, _, _, _) =>
             {
-                Require(Application.HighDpiMode == HighDpiMode.PerMonitorV2,
-                    "Real DPI checks require PerMonitorV2 mode.");
                 var screens = Screen.AllScreens;
                 Require(screens.Length >= 2, "Two monitors are required for this check.");
                 var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
-                var page = Descendants(form).OfType<ApplicationsSettingsControl>().Single();
-                navigation.SelectPage(page);
+                var applications = Descendants(form).OfType<ApplicationsSettingsControl>().Single();
                 form.StartPosition = FormStartPosition.Manual;
                 var changes = 0;
                 form.DpiChanged += (_, _) => changes++;
-                void Visit(Screen screen)
+                foreach (var page in new Control[] { applications, Descendants(form).OfType<GeneralSettingsControl>().Single() })
                 {
+                    navigation.SelectPage(page);
+                    Application.DoEvents();
+                    var initialFrame = Visit(screens[0]);
+                    foreach (var screen in screens.Skip(1))
+                    {
+                        var frame = Visit(screen);
+                        physicalScaleChanged |= Math.Abs(frame.Width - initialFrame.Width) > 2 ||
+                            Math.Abs(frame.Height - initialFrame.Height) > 2;
+                        Visit(screens[0]);
+                    }
+                }
+                if (screens.FirstOrDefault(screen => screen.WorkingArea.Width < form.Width ||
+                        screen.WorkingArea.Height < form.Height) is { } smaller)
+                {
+                    const uint enterSizeMove = 0x0231;
+                    const uint exitSizeMove = 0x0232;
+                    var originalSize = form.Size;
+                    _ = SendMessage(form.Handle, enterSizeMove, 0, 0);
+                    Visit(smaller);
+                    var unfittedBounds = form.Bounds;
+                    _ = SendMessage(form.Handle, exitSizeMove, 0, 0);
+                    Application.DoEvents();
+                    VerifyFit("after the drag");
+                    var fittedSize = form.Size;
+                    form.Location = screens[0].WorkingArea.Location + new Size(12, 12);
+                    _ = SendMessage(form.Handle, enterSizeMove, 0, 0);
+                    _ = SendMessage(form.Handle, exitSizeMove, 0, 0);
+                    Require(form.Size == fittedSize, "An already fitting window was resized.");
+
+                    form.Hide();
+                    form.Size = originalSize;
+                    form.Location = unfittedBounds.Location;
+                    form.ShowFromTray();
+                    Application.DoEvents();
+                    VerifyFit("after tray restore");
+
+                    void VerifyFit(string reason)
+                    {
+                        var frame = ReadWindowFrame(form.Handle);
+                        var work = ReadPhysicalWorkingArea(form.Handle);
+                        Require(smaller.WorkingArea.Contains(form.Bounds) && work.Contains(frame),
+                            $"Window did not fit {reason}: {frame} outside {work} (physical pixels).");
+                        Console.WriteLine($"      Window fitted {reason}: {frame} within {work} (physical pixels).");
+                    }
+                }
+                Console.WriteLine($"      DPI events: {changes}; mode: {Application.HighDpiMode}.");
+
+                Size Visit(Screen screen)
+                {
+                    var previousDpi = GetDpiForWindow(form.Handle);
+                    var previousSize = form.Size;
+                    var previousFont = form.Font.Size;
+                    var previousCards = CaptureCards();
                     form.Location = new Point(screen.WorkingArea.Left + 12, screen.WorkingArea.Top + 12);
                     var wait = System.Diagnostics.Stopwatch.StartNew();
                     while (wait.ElapsedMilliseconds < 400)
@@ -44,62 +98,122 @@ internal static class AppearanceTests
                     }
                     Require(Screen.FromHandle(form.Handle).DeviceName == screen.DeviceName,
                         "Test window did not reach the requested monitor.");
-                    Console.WriteLine($"      Monitor {screen.DeviceName}: native DPI={GetDpiForWindow(form.Handle)}, managed DPI={form.DeviceDpi}, size={form.Size}.");
-                    Require(GetDpiForWindow(form.Handle) == form.DeviceDpi, "Managed/native DPI disagree.");
+                    var dpi = GetDpiForWindow(form.Handle);
+                    var frameSize = ReadWindowFrame(form.Handle).Size;
+                    Console.WriteLine($"      {screen.DeviceName}: frame {frameSize.Width}×{frameSize.Height} px; app {form.Size}; DPI {previousDpi}→{dpi}.");
+                    Require(dpi == form.DeviceDpi && dpi == previousDpi && form.Size == previousSize &&
+                        form.Font.Size == previousFont && changes == 0,
+                        "The app resized or changed its layout DPI while moving to another monitor.");
+                    var cards = CaptureCards();
+                    Require(previousCards.Count > 0 && cards.Count == previousCards.Count && previousCards.All(
+                            pair => cards.TryGetValue(pair.Key, out var bounds) && bounds == pair.Value),
+                        "The relative positions or sizes of the cards changed when moving the window.");
+
                     foreach (var button in Descendants(form).OfType<Button>().Where(button => button.Visible))
                     {
                         var bounds = new Rectangle(form.PointToClient(button.PointToScreen(Point.Empty)), button.Size);
-                        Require(form.ClientRectangle.Contains(bounds), $"Button outside window after DPI change: {button.Text}/{bounds}.");
+                        Require(form.ClientRectangle.Contains(bounds), $"Button outside window after the move: {button.Text}/{bounds}.");
                         for (var parent = button.Parent; parent is not null && parent != form; parent = parent.Parent)
                         {
                             var inParent = new Rectangle(parent.PointToClient(button.PointToScreen(Point.Empty)), button.Size);
                             Require(parent.ClientRectangle.Contains(inParent),
-                                $"Button clipped by {parent.GetType().Name} after DPI change: {button.Text}.");
+                                $"Button clipped by {parent.GetType().Name} after the move: {button.Text}.");
                         }
                         if (button.Text is "Добавить профиль" or "Удалить настройки")
                         {
                             var textWidth = TextRenderer.MeasureText(button.Text, button.Font, Size.Empty,
                                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
                             Require(textWidth + button.Padding.Horizontal <= button.ClientSize.Width,
-                                $"Application action text clipped after DPI change: {button.Text}.");
+                                $"Application action text clipped after the move: {button.Text}.");
                         }
                     }
-                    var grid = Descendants(page).OfType<DataGridView>().Single();
-                    var gridBounds = new Rectangle(page.PointToClient(grid.PointToScreen(Point.Empty)), grid.Size);
-                    Require(page.ClientRectangle.Contains(gridBounds), "Applications table is outside its page after DPI change.");
+                    if (navigation.CurrentPageContent != applications) return frameSize;
+                    var grid = Descendants(applications).OfType<DataGridView>().Single();
+                    var gridBounds = new Rectangle(applications.PointToClient(grid.PointToScreen(Point.Empty)), grid.Size);
+                    Require(applications.ClientRectangle.Contains(gridBounds), "Applications table is outside its page after the move.");
                     Require(grid.Parent!.ClientRectangle.Contains(grid.Bounds),
-                        "Applications table is clipped by its card after DPI change.");
+                        "Applications table is clipped by its card after the move.");
+                    return frameSize;
                 }
-                Visit(screens[0]);
-                var initialDpi = GetDpiForWindow(form.Handle);
-                var initialSize = form.Size;
-                var initialFont = form.Font.Size;
-                foreach (var screen in screens.Skip(1))
-                {
-                    Visit(screen);
-                    differentDpi |= GetDpiForWindow(form.Handle) != initialDpi;
-                    Visit(screens[0]);
-                    Require(GetDpiForWindow(form.Handle) == initialDpi &&
-                            Math.Abs(form.Width - initialSize.Width) <= 2 &&
-                            Math.Abs(form.Height - initialSize.Height) <= 2 &&
-                            Math.Abs(form.Font.Size - initialFont) < 0.01,
-                        "Returning to the original monitor accumulated scaling.");
-                }
-                if (differentDpi) Require(changes >= 2, "Different monitor DPI did not raise round-trip DPI events.");
-                Console.WriteLine($"      DPI events: {changes}; mode: {Application.HighDpiMode}.");
+
+                Dictionary<SettingsCard, Rectangle> CaptureCards() => Descendants(navigation.CurrentPageContent!)
+                    .OfType<SettingsCard>().Where(card => card.Visible).ToDictionary(card => card, card => card.Bounds);
             });
-            Console.WriteLine(differentDpi ? "PASS  Real monitor DPI round trip" : "SKIP  Monitors have equal effective DPI; different-DPI behavior is not confirmed.");
+            Console.WriteLine(physicalScaleChanged ? "PASS  Real monitor round trip without app DPI changes" :
+                "SKIP  No physical scale difference observed; moving between different scales was not confirmed.");
             return 0;
         }
         catch (Exception exception)
         {
-            Console.Error.WriteLine("FAIL  Real monitor DPI round trip: " + exception.Message);
+            Console.Error.WriteLine("FAIL  Real monitor round trip: " + exception.Message);
             return 1;
         }
     }
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, uint attribute, out WindowFrame value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint window, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+
+    private static Rectangle ReadWindowFrame(nint window)
+    {
+        const uint extendedFrameBounds = 9;
+        Require(DwmGetWindowAttribute(window, extendedFrameBounds, out var frame, Marshal.SizeOf<WindowFrame>()) == 0,
+            "Could not read the physical window frame.");
+        return frame.ToRectangle();
+    }
+
+    private static Rectangle ReadPhysicalWorkingArea(nint window)
+    {
+        // DWM reports physical coordinates, so request the monitor bounds in the same context.
+        var oldContext = SetThreadDpiAwarenessContext(new nint(-4));
+        Require(oldContext != nint.Zero, "Could not query the monitor in physical coordinates.");
+        try
+        {
+            var monitor = MonitorFromWindow(window, 2);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            Require(monitor != nint.Zero && GetMonitorInfo(monitor, ref info), "Could not read the monitor work area.");
+            return info.WorkingArea.ToRectangle();
+        }
+        finally
+        {
+            _ = SetThreadDpiAwarenessContext(oldContext);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public WindowFrame Bounds;
+        public WindowFrame WorkingArea;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowFrame
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+
+        public readonly Rectangle ToRectangle() => Rectangle.FromLTRB(Left, Top, Right, Bottom);
+    }
 
     internal static void SettingsExposeQuickActionsWithoutSaving() => WithWindow((form, _, _, _) =>
     {
@@ -694,6 +808,16 @@ internal static class AppearanceTests
                 typeof(TabControl).GetMethod("OnDrawItem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tabs, [args]);
                 Require(picture.GetPixel(bounds.Left + 12, bounds.Bottom - 1).ToArgb() == UiColors.DialogAccent.ToArgb(),
                     "Theme application overwrites the selected statistics tab accent.");
+            }
+            if (dark && !SystemInformation.HighContrast)
+            {
+                var lastTab = tabs.GetTabRect(tabs.TabCount - 1);
+                var sample = new Point(lastTab.Right + 16, lastTab.Top + lastTab.Height / 2);
+                Require(tabs.ClientRectangle.Contains(sample), "The test needs space beside the tabs.");
+                using var picture = new Bitmap(tabs.Width, tabs.Height);
+                tabs.DrawToBitmap(picture, tabs.ClientRectangle);
+                Require(picture.GetPixel(sample.X, sample.Y).ToArgb() == UiColors.DialogCanvas.ToArgb(),
+                    "The unused statistics tab strip has the wrong background in dark mode.");
             }
         }
     });
@@ -1310,6 +1434,12 @@ internal static class AppearanceTests
                     using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,
                         updateCheckService: updateCheckService, getUpdateInstallDirectory: getUpdateInstallDirectory,
                         confirmManualUpdate: confirmManualUpdate, confirmSettingsAction: confirmSettingsAction);
+                    if (Screen.PrimaryScreen is { } primary)
+                    {
+                        // The layout fixtures start on a known screen instead of following the active monitor.
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = primary.WorkingArea.Location + new Size(12, 12);
+                    }
                     form.Show();
                     Application.DoEvents();
                     try { check(form, store, log, directory); }
