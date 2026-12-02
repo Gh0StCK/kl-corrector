@@ -104,7 +104,6 @@ internal static class AppearanceTests
     internal static void SettingsExposeQuickActionsWithoutSaving() => WithWindow((form, _, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
-        var save = Descendants(form).OfType<Button>().Single(button => button.Text == "Сохранить");
         var header = Descendants(form).OfType<HeaderPanel>().Single();
         header.SetStatus(HeaderState.Running);
         var pause = Descendants(header).OfType<Button>().SingleOrDefault(button => button.Text == "Пауза");
@@ -114,7 +113,8 @@ internal static class AppearanceTests
         form.PauseToggleRequested += () => pauseRequests++;
         pause!.PerformClick();
         Require(pauseRequests == 1, "Pause did not reach the application command.");
-        Require(!save.Enabled, "Pause was treated as an unsaved settings edit.");
+        Require(!Descendants(form).OfType<Button>().Any(button => button.Text is "Сохранить" or "Отменить изменения"),
+            "The footer still asks for manual saving.");
         header.SetStatus(HeaderState.Paused);
         Require(pause.Text == "Продолжить",
             "The heading does not offer resume after pausing.");
@@ -197,18 +197,82 @@ internal static class AppearanceTests
 
     internal static void ExportDoesNotApplyPendingChanges() => WithWindow((form, store, _, directory) =>
     {
-        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
-        var save = Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton;
-        dark.Checked = true;
-        Require(save.Enabled && !store.Current.UseDarkTheme, "The theme change must be pending before export.");
+        Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема").Checked = true;
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var input = Descendants(navigation.CurrentPageContent!).OfType<TextBox>().Single();
+        input.Text = "черновик";
         form.ExportSettings(() => null);
-        Require(save.Enabled && !store.Current.UseDarkTheme, "Cancelling export must not apply the theme.");
         var path = Path.Combine(directory, "export.json");
         form.ExportSettings(() => path);
-        Require(File.Exists(path), "The file with saved settings was not exported.");
         using var exported = JsonDocument.Parse(File.ReadAllText(path));
-        Require(!exported.RootElement.GetProperty("UseDarkTheme").GetBoolean() && save.Enabled && !store.Current.UseDarkTheme,
-            "Export must copy the saved settings without applying pending edits.");
+        Require(exported.RootElement.GetProperty("UseDarkTheme").GetBoolean() &&
+                exported.RootElement.GetProperty("ExcludedWords").GetArrayLength() == 0 &&
+                store.Current.ExcludedWords.Count == 0 && input.Text == "черновик",
+            "Export must contain applied settings without silently adding or discarding a draft.");
+    });
+
+    internal static void RulesSaveOnlyAfterAction() => WithWindow((form, store, log, directory) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var exceptions = Descendants(navigation.CurrentPageContent!).ToArray();
+        var word = exceptions.OfType<TextBox>().Single();
+        word.Text = "sampleword";
+        Require(store.Current.ExcludedWords.Count == 0, "Typing an exception modified saved settings.");
+        exceptions.OfType<Button>().Single(item => item.Text == "Добавить").PerformClick();
+        Require(new UserSettingsStore(log, directory).Current.ExcludedWords.Single() == "sampleword" && word.TextLength == 0,
+            "Adding an exception did not persist it.");
+
+        navigation.PageButtons.Single(item => item.Text == "Замены").PerformClick();
+        var replacements = Descendants(navigation.CurrentPageContent!).ToArray();
+        var fields = replacements.OfType<TextBox>().ToArray();
+        var add = replacements.OfType<Button>().Single(item => item.Text == "Добавить замену");
+        fields[0].Text = "sampleword";
+        fields[1].Text = "replacement";
+        add.PerformClick();
+        Require(store.Current.UserRules.Count == 0 && fields[0].Text == "sampleword",
+            "A conflicting rule was saved or the failed attempt discarded its draft.");
+        fields[0].Text = "samplesource";
+        add.PerformClick();
+        var grid = replacements.OfType<DataGridView>().Single();
+        Require(grid.Rows.Count == 1 && new UserSettingsStore(log, directory).Current.UserRules.Single().Replacement == "replacement",
+            "Adding a replacement did not persist it.");
+        grid.CurrentCell = grid.Rows[0].Cells[0];
+        grid.Rows[0].Selected = true;
+        fields[1].Text = "changed";
+        replacements.OfType<Button>().Single(item => item.Text == "Обновить строку").PerformClick();
+        Require(new UserSettingsStore(log, directory).Current.UserRules.Single().Replacement == "changed",
+            "Updating a replacement did not persist it.");
+        grid.CurrentCell = grid.Rows[0].Cells[0];
+        grid.Rows[0].Selected = true;
+        var remove = replacements.OfType<Button>().Single(item => item.Text == "Удалить");
+        remove.PerformClick();
+        Require(store.Current.UserRules.Count == 1 && grid.Rows.Count == 1,
+            "Declining deletion did not protect the rule.");
+    }, confirmSettingsAction: (_, _) => false);
+
+    internal static void FailedSettingsWriteKeepsPreviousValues() => WithWindow((form, store, _, _) =>
+    {
+        // A directory at the JSON path blocks atomic replacement without locking any user file.
+        Directory.CreateDirectory(store.SettingsPath);
+        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
+        var light = form.BackColor;
+        dark.Checked = true;
+        Require(!dark.Checked && !store.Current.UseDarkTheme && form.BackColor == light,
+            "A failed theme write left an unsaved value active.");
+        var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
+        Require(Descendants(footer).OfType<Label>().Any(label => label.Text.Contains("Не удалось") &&
+                    label.ForeColor == UiColors.Error), "A failed write was not surfaced.");
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var controls = Descendants(navigation.CurrentPageContent!).ToArray();
+        var word = controls.OfType<TextBox>().Single();
+        word.Text = "sampleword";
+        controls.OfType<Button>().Single(item => item.Text == "Добавить").PerformClick();
+        Require(word.Text == "sampleword" && store.Current.ExcludedWords.Count == 0 &&
+                controls.OfType<DataGridView>().Single().Rows.Count == 0,
+            "A failed rule write lost the draft or showed an uncommitted row.");
     });
 
     internal static void LeavingHotkeyCaptureClearsTemporaryWarning() => WithWindow((form, _, _, _) =>
@@ -235,7 +299,7 @@ internal static class AppearanceTests
             "Leaving a committed valid gesture must clear a later temporary warning too.");
     });
 
-    internal static void OrdinaryEditsDoNotReapplyTheme() => WithWindow((form, _, _, _) =>
+    internal static void OrdinaryEditsDoNotReapplyTheme() => WithWindow((form, store, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
         var general = Descendants(form).OfType<GeneralSettingsControl>().Single();
@@ -246,8 +310,8 @@ internal static class AppearanceTests
         Application.DoEvents();
         Console.WriteLine($"      Navigation invalidations on ordinary setting edit: {invalidations}");
         Require(invalidations == 0, "An ordinary setting edit reapplied colors to unrelated navigation controls.");
-        var save = Descendants(form).OfType<Button>().Single(item => item.Text == "Сохранить");
-        Require(save.Enabled, "Skipping theme refresh lost the edited settings state.");
+        Require(store.Current.EnableShortPhraseCorrection == check.Checked,
+            "Skipping theme refresh lost the edited settings state.");
     });
 
     internal static void StatusSharesSectionHeadingWithoutTopGap()
@@ -829,17 +893,18 @@ internal static class AppearanceTests
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
-    internal static void ThemePreviewsAndCancels() => WithWindow((form, store, _, _) =>
+    internal static void ThemeAppliesAndPersists() => WithWindow((form, store, log, directory) =>
     {
         var dark = Descendants(form).OfType<CheckBox>().SingleOrDefault(item => item.Text == "Тёмная тема");
         Require(dark is not null, "General settings have no dark appearance switch.");
         var lightBackground = form.BackColor;
         dark!.Checked = true;
-        Require(form.BackColor.GetBrightness() < .25F, "Dark appearance was not previewed immediately.");
-        Require(ReadDark(form.CollectSettings()) && !ReadDark(store.Current), "Preview saved prematurely or was not collected.");
-        var cancel = Descendants(form).OfType<Button>().Single(item => item.Text == "Отменить изменения");
-        cancel.PerformClick();
-        Require(!dark.Checked && form.BackColor.ToArgb() == lightBackground.ToArgb(), "Cancel did not restore the saved light appearance.");
+        Require(form.BackColor.GetBrightness() < .25F, "Dark appearance did not apply immediately.");
+        Require(ReadDark(store.Current) && ReadDark(new UserSettingsStore(log, directory).Current),
+            "Changing appearance did not persist the dark theme immediately.");
+        dark.Checked = false;
+        Require(form.BackColor.ToArgb() == lightBackground.ToArgb() && !ReadDark(new UserSettingsStore(log, directory).Current),
+            "Switching back to light did not apply and persist.");
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
         Require(navigation.SelectedPageButton?.BackColor.ToArgb() == UiColors.Selection.ToArgb() &&
                 navigation.SelectedPageButton?.FlatAppearance.MouseOverBackColor.ToArgb() == UiColors.Selection.ToArgb(),
@@ -1026,7 +1091,6 @@ internal static class AppearanceTests
             form.ShowUpdateSettings();
             var release = Descendants(form).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
             var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
-            var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
             var notifications = 0;
             form.StartupUpdateAvailable += _ => notifications++;
 
@@ -1035,12 +1099,12 @@ internal static class AppearanceTests
                 "Default startup check did not finish.");
             startup.GetAwaiter().GetResult();
             form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
-            Require(requests == 1 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+            Require(requests == 1 && release.Visible && notifications == 1 && !File.Exists(store.SettingsPath),
                 "Default startup must check once and notify without changing settings.");
             check.PerformClick();
             Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return check.Enabled; }, 3000),
                 "Manual check did not finish.");
-            Require(requests == 2 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+            Require(requests == 2 && release.Visible && notifications == 1 && !File.Exists(store.SettingsPath),
                 "The button must still check on demand without a second startup notification.");
 
             File.WriteAllText(store.SettingsPath, """
@@ -1094,7 +1158,7 @@ internal static class AppearanceTests
     {
         using var key = RSA.Create(3072);
         var trusted = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
-        foreach (var mode in new[] { "notify", "automatic", "button", "button dirty", "restart", "portable", "dirty", "import", "draft", "replacement draft" })
+        foreach (var mode in new[] { "notify", "automatic", "button", "restart", "portable", "turned off", "import", "draft", "replacement draft", "declined" })
         {
             var assetRequests = 0;
             using var client = UpdateCheckTests.CreateSilentReleaseClient(key, () => assetRequests++);
@@ -1103,17 +1167,23 @@ internal static class AppearanceTests
                 form.ShowUpdateSettings();
                 var auto = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически");
                 var notify = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Сообщать о новой версии");
-                var automatic = mode is not ("notify" or "import");
+                var automatic = mode is not ("notify" or "import" or "declined");
                 Require(auto.Enabled && auto.Checked == automatic && notify.Checked == !automatic,
                     "A trusted build must display the mode already loaded from disk.");
                 var reopened = new UserSettingsStore(log, directory).Current;
                 Require(reopened.AutoInstallUpdates == automatic,
                     "Automatic installation stays opt-in and import must not enable it.");
-                if (mode is "dirty" or "button dirty")
+                if (mode == "turned off")
                 {
                     notify.Checked = true;
-                    Require(Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton.Enabled,
-                        "Changing the loaded mode without saving must leave pending edits.");
+                    Require(!store.Current.AutoInstallUpdates && !new UserSettingsStore(log, directory).Current.AutoInstallUpdates,
+                        "Turning off silent installation must take effect immediately.");
+                }
+                if (mode == "declined")
+                {
+                    auto.Checked = true;
+                    Require(!store.Current.AutoInstallUpdates && notify.Checked && !auto.Checked,
+                        "Declining consent must keep notifications selected.");
                 }
                 if (mode is "draft" or "replacement draft")
                 {
@@ -1155,21 +1225,24 @@ internal static class AppearanceTests
                     $"Incorrect installer download or startup handoff for {mode}.");
                 Require(!VerifiedUpdateInstaller.AutomaticInstallationInProgress(), "Cancelled or completed handoff must release the app's guard.");
 
-                auto.Checked = true;
-                var selected = form.CollectSettings();
-                Require(selected.AutoInstallUpdates, "The radio button must persist the automatic mode.");
+                if (mode == "notify")
+                {
+                    auto.Checked = true;
+                    Require(auto.Checked && new UserSettingsStore(log, directory).Current.AutoInstallUpdates,
+                        "The confirmed automatic mode was not persisted.");
+                }
             }, new UpdateCheckService(client, trusted), () => mode == "portable" ? null : @"D:\KL Test\installed",
                 prepareSettings: (store, directory) =>
                 {
                     var settings = store.Current.ToEditable();
                     Require(!settings.AutoInstallUpdates, "Automatic installation must be off in a fresh profile.");
-                    settings.AutoInstallUpdates = mode != "notify";
+                    settings.AutoInstallUpdates = mode is not ("notify" or "declined");
                     store.Save(settings);
                     if (mode != "import") return;
                     var file = Path.Combine(directory, "import-auto.json");
                     store.Export(file);
                     store.Import(file);
-                });
+                }, confirmSettingsAction: (_, _) => mode != "declined");
         }
     }
 
@@ -1186,7 +1259,12 @@ internal static class AppearanceTests
             {
                 form.ShowUpdateSettings();
                 if (dirty)
-                    Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически").Checked = true;
+                {
+                    var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+                    navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+                    Descendants(navigation.CurrentPageContent!).OfType<TextBox>().Single().Text = "черновик";
+                    form.ShowUpdateSettings();
+                }
                 var launches = 0;
                 form.VerifiedUpdateReady += installer =>
                 {
@@ -1213,7 +1291,8 @@ internal static class AppearanceTests
 
     private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check,
         UpdateCheckService? updateCheckService = null, Func<string?>? getUpdateInstallDirectory = null,
-        Func<string, bool>? confirmManualUpdate = null, Action<UserSettingsStore, string>? prepareSettings = null)
+        Func<string, bool>? confirmManualUpdate = null, Action<UserSettingsStore, string>? prepareSettings = null,
+        Func<string, string, bool>? confirmSettingsAction = null)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -1230,7 +1309,7 @@ internal static class AppearanceTests
                     using var controller = new GlobalInputController(log, store, tracker);
                     using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,
                         updateCheckService: updateCheckService, getUpdateInstallDirectory: getUpdateInstallDirectory,
-                        confirmManualUpdate: confirmManualUpdate);
+                        confirmManualUpdate: confirmManualUpdate, confirmSettingsAction: confirmSettingsAction);
                     form.Show();
                     Application.DoEvents();
                     try { check(form, store, log, directory); }

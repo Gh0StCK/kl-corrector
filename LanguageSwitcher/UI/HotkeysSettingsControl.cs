@@ -95,16 +95,6 @@ internal sealed class HotkeysSettingsControl : UserControl
             ManualHotkey,
             SelectionHotkey);
 
-    public void FocusFirstInvalidField()
-    {
-        var target = ManualHotkey is null
-            ? _manualHotkey
-            : SelectionHotkey is null
-                ? _selectionHotkey
-                : _lastEdited ?? _selectionHotkey;
-        target.Focus();
-    }
-
     public void LoadHotkeys(
         HotkeyGesture manualHotkey,
         HotkeyGesture selectionHotkey)
@@ -216,7 +206,6 @@ internal sealed class HotkeysSettingsControl : UserControl
 internal sealed class HotkeyCaptureTextBox : TextBox
 {
     private HotkeyGesture? _gesture;
-    private HotkeyGesture? _gestureBeforeCapture;
     private bool _capturing;
 
     public HotkeyCaptureTextBox()
@@ -251,7 +240,6 @@ internal sealed class HotkeyCaptureTextBox : TextBox
     protected override void OnEnter(EventArgs eventArgs)
     {
         base.OnEnter(eventArgs);
-        _gestureBeforeCapture = _gesture;
         _capturing = true;
         Text = "Нажмите сочетание…";
     }
@@ -264,7 +252,7 @@ internal sealed class HotkeyCaptureTextBox : TextBox
         if (eventArgs.KeyCode == Keys.Escape)
         {
             _capturing = false;
-            Gesture = _gestureBeforeCapture;
+            UpdateDisplayedText();
             CaptureEnded?.Invoke();
             return;
         }

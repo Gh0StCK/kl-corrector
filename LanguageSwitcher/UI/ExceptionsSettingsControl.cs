@@ -9,7 +9,6 @@ internal sealed class ExceptionsSettingsControl : UserControl
     private readonly DataGridView _grid = new();
     private readonly Button _deleteButton =
         new SettingsButton("Удалить", glyph: DialogGlyphs.Delete);
-    private bool _loading;
 
     public ExceptionsSettingsControl()
     {
@@ -104,7 +103,10 @@ internal sealed class ExceptionsSettingsControl : UserControl
         RefreshState();
     }
 
-    public event Action? Changed;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<IReadOnlyList<string>, string?>? Commit { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? ConfirmRemoval { get; set; }
 
     public IReadOnlyList<string> Words =>
         _grid.Rows
@@ -118,25 +120,17 @@ internal sealed class ExceptionsSettingsControl : UserControl
 
     public void LoadWords(IEnumerable<string> words)
     {
-        _loading = true;
-        try
+        _grid.Rows.Clear();
+        foreach (var word in words)
         {
-            _grid.Rows.Clear();
-            foreach (var word in words)
-            {
-                _grid.Rows.Add(word);
-            }
+            _grid.Rows.Add(word);
+        }
 
-            _wordInput.Clear();
-            _grid.ClearSelection();
-            _grid.CurrentCell = null;
-            ClearValidationMessage();
-            RefreshState();
-        }
-        finally
-        {
-            _loading = false;
-        }
+        _wordInput.Clear();
+        _grid.ClearSelection();
+        _grid.CurrentCell = null;
+        ClearValidationMessage();
+        RefreshState();
     }
 
     private void ConfigureGrid()
@@ -203,6 +197,8 @@ internal sealed class ExceptionsSettingsControl : UserControl
             return;
         }
 
+        if (!TryCommit(Words.Append(word).ToArray())) return;
+
         var index = _grid.Rows.Add(word);
         var addedRow = _grid.Rows[index];
         _grid.ClearSelection();
@@ -216,11 +212,6 @@ internal sealed class ExceptionsSettingsControl : UserControl
         ClearValidationMessage();
         RefreshState();
         _wordInput.Focus();
-
-        if (!_loading)
-        {
-            Changed?.Invoke();
-        }
     }
 
     private void RemoveSelectedWord()
@@ -230,15 +221,23 @@ internal sealed class ExceptionsSettingsControl : UserControl
             return;
         }
 
-        _grid.Rows.RemoveAt(_grid.SelectedRows[0].Index);
+        var index = _grid.SelectedRows[0].Index;
+        if (ConfirmRemoval?.Invoke() == false ||
+            !TryCommit(Words.Where((_, position) => position != index).ToArray())) return;
+
+        _grid.Rows.RemoveAt(index);
         _grid.ClearSelection();
         _grid.CurrentCell = null;
+        ClearValidationMessage();
         RefreshState();
+    }
 
-        if (!_loading)
-        {
-            Changed?.Invoke();
-        }
+    private bool TryCommit(IReadOnlyList<string> words)
+    {
+        var error = Commit?.Invoke(words);
+        if (error is null) return true;
+        ShowValidationMessage(error);
+        return false;
     }
 
     private void RefreshState()

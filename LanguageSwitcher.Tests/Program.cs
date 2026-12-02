@@ -4941,7 +4941,9 @@ var tests = new (string Name, Action Run)[]
     ("Settings closing window ignores UI updates", AppearanceTests.ClosingWindowIgnoresUiUpdates),
     ("Settings handle loss never runs worker updates inline", AppearanceTests.WindowWithoutHandleDoesNotRunWorkerUpdates),
     ("Settings theme preference round trips with legacy defaults", AppearanceTests.ThemeRoundTripsWithLegacyDefaults),
-    ("Settings theme previews immediately and cancels", AppearanceTests.ThemePreviewsAndCancels),
+    ("Settings theme applies and persists immediately", AppearanceTests.ThemeAppliesAndPersists),
+    ("Settings rules persist only after explicit actions", AppearanceTests.RulesSaveOnlyAfterAction),
+    ("Settings failed writes preserve committed values and drafts", AppearanceTests.FailedSettingsWriteKeepsPreviousValues),
     ("Settings theme repaints the native caption immediately", AppearanceTests.ThemeRepaintsNativeCaptionImmediately),
     ("Settings theme reaches dialogs and keeps readable grids", AppearanceTests.ThemeReachesDialogsAndKeepsReadableGrids),
     ("Settings theme follows detached settings pages", AppearanceTests.ThemeFollowsDetachedPages),
@@ -5143,9 +5145,7 @@ var tests = new (string Name, Action Run)[]
                     .Where(button => button.Text is
                         "Удалить настройки" or
                         "Удалить" or
-                        "Обновить строку" or
-                        "Отменить изменения" or
-                        "Сохранить")
+                        "Обновить строку")
                     .All(button => !button.Enabled);
                 var hotkeyFields = descendants
                     .OfType<HotkeyCaptureTextBox>()
@@ -5244,7 +5244,7 @@ var tests = new (string Name, Action Run)[]
                     hasRedundantAccessButton,
                     hasAboutBuild,
                     CollectedStartMinimized:
-                        form.CollectSettings().StartMinimizedToTray,
+                        store.Current.StartMinimizedToTray,
                     hotkeyFields);
             }
             finally
@@ -5317,7 +5317,7 @@ var tests = new (string Name, Action Run)[]
         True(contract.GridContract, "all settings grids");
         True(
             contract.inactiveButtons,
-            "delete, edit, cancel and save buttons start disabled");
+            "delete and edit buttons start disabled");
         True(
             contract.hasStatisticsButton,
             "general settings expose local statistics");
@@ -5491,7 +5491,7 @@ var tests = new (string Name, Action Run)[]
                     .Where(control =>
                         control is Button ||
                         control is Label label &&
-                        label.Text == "Все изменения сохранены")
+                        label.Text == "Настройки сохраняются автоматически")
                     .Select(control =>
                         GetBoundsRelativeTo(control, footer))
                     .ToArray();
@@ -5791,7 +5791,7 @@ var tests = new (string Name, Action Run)[]
         Equal("Ctrl + F8", capture.CapturedText);
         True(capture.ReadOnly, "hotkey field is not freely editable");
     }),
-    ("Hotkey conflict blocks save and fixed key persists", () =>
+    ("Hotkey conflict leaves committed settings active and fixed key persists", () =>
     {
         var state = RunSta(() =>
         {
@@ -5823,9 +5823,7 @@ var tests = new (string Name, Action Run)[]
                 var fields = Descendants(form)
                     .OfType<HotkeyCaptureTextBox>()
                     .ToArray();
-                var save = Descendants(form)
-                    .OfType<Button>()
-                    .Single(button => button.Text == "Сохранить");
+                var initialSelection = store.Current.SelectionCorrectionHotkey;
 
                 InvokeNonPublic(fields[0], "OnEnter", EventArgs.Empty);
                 InvokeNonPublic(
@@ -5838,12 +5836,11 @@ var tests = new (string Name, Action Run)[]
                     "OnKeyDown",
                     new KeyEventArgs(Keys.F8));
 
-                var conflictBlocksSave = !save.Enabled;
-                var conflictStatus = Descendants(form)
-                    .OfType<Label>()
-                    .Any(label =>
-                        label.Text ==
-                        "Исправьте ошибки перед сохранением");
+                var conflictKeptPrevious = store.Current.SelectionCorrectionHotkey == initialSelection;
+                var darkTheme = Descendants(form).OfType<CheckBox>().Single(box => box.Text == "Тёмная тема");
+                darkTheme.Checked = true;
+                var otherEditSaved = store.Current.UseDarkTheme;
+                darkTheme.Checked = false;
                 var conflictFieldMarked =
                     fields.Any(field =>
                         field.BackColor == UiColors.ErrorSurface);
@@ -5853,23 +5850,13 @@ var tests = new (string Name, Action Run)[]
                     fields[1],
                     "OnKeyDown",
                     new KeyEventArgs(Keys.Control | Keys.F8));
-                var saveEnabledAfterFix = save.Enabled;
-                InvokeNonPublic(save, "OnClick", EventArgs.Empty);
-
-                var savedStatus = Descendants(form)
-                    .OfType<Label>()
-                    .Any(label =>
-                        label.Text ==
-                        "Все изменения сохранены");
-
-                return (
-                    conflictBlocksSave,
-                    conflictStatus,
-                    conflictFieldMarked,
-                    saveEnabledAfterFix,
-                    savedStatus,
-                    StoredManual: store.Current
-                        .ManualCorrectionHotkey);
+                var reloaded = new UserSettingsStore(diagnosticLog, directory).Current;
+                InvokeNonPublic(fields[1], "OnKeyDown", new KeyEventArgs(Keys.Escape));
+                True(fields[1].Gesture == reloaded.SelectionCorrectionHotkey,
+                    "Escape after committing a valid gesture must not display an old value");
+                return (conflictKeptPrevious, otherEditSaved, conflictFieldMarked,
+                    StoredManual: reloaded.ManualCorrectionHotkey,
+                    StoredSelection: reloaded.SelectionCorrectionHotkey);
             }
             finally
             {
@@ -5880,15 +5867,11 @@ var tests = new (string Name, Action Run)[]
             }
         });
 
-        True(state.conflictBlocksSave, "hotkey conflict blocks save");
-        True(state.conflictStatus, "hotkey conflict updates footer");
-        True(
-            state.conflictFieldMarked,
-            "conflicting hotkey field is marked");
-        True(
-            state.saveEnabledAfterFix,
-            "save enables after fixing hotkey conflict");
-        True(state.savedStatus, "successful save resets footer status");
+        True(state.conflictKeptPrevious, "hotkey conflict leaves the previous gesture active");
+        True(state.otherEditSaved, "hotkey conflicts do not block unrelated settings");
+        True(state.conflictFieldMarked, "conflicting hotkey field is marked");
+        True(state.StoredSelection.Matches(0x77, KeyboardModifiers.Control),
+            "correcting the conflict persists the new selection hotkey");
         True(
             state.StoredManual.Matches(
                 0x77,
@@ -6650,149 +6633,6 @@ var tests = new (string Name, Action Run)[]
             "scaled dialog controls stay inside the client area");
         EqualValue(UnverifiedInputChoice.Later, state.Choice);
     }),
-    ("Cancel changes reloads every settings editor", () =>
-    {
-        var canceled = RunSta(() =>
-        {
-            var directory = Path.Combine(
-                Path.GetTempPath(),
-                "LanguageSwitcher.Tests",
-                Guid.NewGuid().ToString("N"));
-
-            try
-            {
-                using var diagnosticLog = new DiagnosticLog(
-                    Path.Combine(directory, "logs"));
-                var store = new UserSettingsStore(
-                    diagnosticLog,
-                    directory);
-                store.Save(new LanguageSwitcherSettings
-                {
-                    DefaultMode =
-                        ApplicationCorrectionMode.Automatic,
-                    ApplicationProfiles =
-                    [
-                        new ApplicationProfile(
-                            "notepad",
-                            ApplicationCorrectionMode.ManualOnly)
-                    ],
-                    ExcludedWords = ["savedword"],
-                    UserRules =
-                    [
-                        new UserCorrectionRule(
-                            "savedsource",
-                            "savedreplacement")
-                    ]
-                });
-
-                using var tracker =
-                    new ForegroundApplicationTracker();
-                using var controller = new GlobalInputController(
-                    diagnosticLog,
-                    store,
-                    tracker);
-                using var form = new MainForm(
-                    diagnosticLog,
-                    controller,
-                    store,
-                    new AutoStartService(),
-                    tracker);
-
-                var grids = Descendants(form)
-                    .OfType<DataGridView>()
-                    .ToArray();
-                foreach (var grid in grids)
-                {
-                    grid.Rows[0].Selected = true;
-                    grid.CurrentCell = grid.Rows[0].Cells[0];
-                }
-
-                var editableInputs = Descendants(form)
-                    .OfType<TextBox>()
-                    .Where(input => !input.ReadOnly && input is not SearchTextBox)
-                    .ToArray();
-                editableInputs[0].Text = "draft";
-                Descendants(form)
-                    .OfType<RadioButton>()
-                    .Single(radio =>
-                        radio.Text.Contains(
-                            "Только ручное",
-                            StringComparison.Ordinal))
-                    .Checked = true;
-
-                var cancel = Descendants(form)
-                    .OfType<Button>()
-                    .Single(button =>
-                        button.Text == "Отменить изменения");
-                var cancelEnabledBeforeClick = cancel.Enabled;
-                InvokeNonPublic(
-                    cancel,
-                    "OnClick",
-                    EventArgs.Empty);
-
-                var footerButtonsDisabled = Descendants(form)
-                    .OfType<Button>()
-                    .Where(button => button.Text is
-                        "Отменить изменения" or "Сохранить")
-                    .All(button => !button.Enabled);
-                var validationMessagesCleared = Descendants(form)
-                    .OfType<Label>()
-                    .Where(label =>
-                        label.ForeColor == UiColors.Error)
-                    .All(label => label.Text.Length == 0);
-
-                return (
-                    Settings: form.CollectSettings(),
-                    SelectionsCleared:
-                        grids.All(grid =>
-                            grid.SelectedRows.Count == 0),
-                    InputsCleared:
-                        editableInputs.All(input =>
-                            input.Text.Length == 0),
-                    footerButtonsDisabled,
-                    validationMessagesCleared,
-                    cancelEnabledBeforeClick,
-                    Status: Descendants(form)
-                        .OfType<Label>()
-                        .Select(label => label.Text)
-                        .FirstOrDefault(text => text is
-                            "Все изменения сохранены" or
-                            "Есть несохранённые изменения" or
-                            "Исправьте ошибки перед сохранением")
-                        ?? "(статус отсутствует)");
-            }
-            finally
-            {
-                if (Directory.Exists(directory))
-                {
-                    Directory.Delete(directory, recursive: true);
-                }
-            }
-        });
-
-        EqualValue(
-            ApplicationCorrectionMode.Automatic,
-            canceled.Settings.DefaultMode);
-        EqualInt(1, canceled.Settings.ApplicationProfiles.Count);
-        EqualInt(1, canceled.Settings.ExcludedWords.Count);
-        EqualInt(1, canceled.Settings.UserRules.Count);
-        True(
-            canceled.cancelEnabledBeforeClick,
-            "cancel button enables after a settings change");
-        True(
-            canceled.SelectionsCleared,
-            "cancel clears all table selections");
-        True(
-            canceled.InputsCleared,
-            "cancel clears draft text fields");
-        True(
-            canceled.footerButtonsDisabled,
-            "cancel disables save controls");
-        True(
-            canceled.validationMessagesCleared,
-            "cancel clears validation messages");
-        Equal("Все изменения сохранены", canceled.Status);
-    }),
     ("Settings window restores saved dropdown values", () =>
     {
         var restored = RunSta(() =>
@@ -6834,7 +6674,10 @@ var tests = new (string Name, Action Run)[]
                     new AutoStartService(),
                     tracker);
 
-                return form.CollectSettings();
+                var general = Descendants(form).OfType<GeneralSettingsControl>().Single();
+                var hotkeys = Descendants(form).OfType<HotkeysSettingsControl>().Single();
+                return (general.DefaultMode, ManualCorrectionHotkey: hotkeys.ManualHotkey!,
+                    SelectionCorrectionHotkey: hotkeys.SelectionHotkey!);
             }
             finally
             {
@@ -6892,10 +6735,8 @@ var tests = new (string Name, Action Run)[]
                     new AutoStartService(), tracker);
                 var applications = Descendants(form)
                     .OfType<ApplicationsSettingsControl>().Single();
-                var save = Descendants(form).OfType<Button>()
-                    .Single(button => button.Text == "Сохранить");
-                var cancel = Descendants(form).OfType<Button>()
-                    .Single(button => button.Text == "Отменить изменения");
+                var saves = 0;
+                store.SettingsChanged += _ => saves++;
                 bool Has(string text) => Descendants(applications)
                     .OfType<Label>().Any(label => label.Text.Contains(
                         text, StringComparison.OrdinalIgnoreCase));
@@ -6914,19 +6755,16 @@ var tests = new (string Name, Action Run)[]
                 False(Has("разрешено"), "same name at another path does not inherit access");
                 True(Has("тип поля не определён"), "unresolved access shows the reason");
                 Equal(@"C:\Apps\Trusted.exe",
-                    form.CollectSettings().UnverifiedInputApplications.Single().ExecutablePath!);
+                    store.Current.UnverifiedInputApplications.Single().ExecutablePath!);
 
                 applications.AddDetectedApplication(app, false, select: true);
                 applications.AddCurrentProfile();
-                True(Has("общий") && Has("Только ручное исправление"),
-                    "draft profile does not look active");
-                InvokeNonPublic(cancel, "OnClick", EventArgs.Empty);
-                applications.AddDetectedApplication(app, false, select: true);
-                True(Has("общий"), "discarding the draft preserves the saved mode");
-                applications.AddCurrentProfile();
-                InvokeNonPublic(save, "OnClick", EventArgs.Empty);
                 True(Has("профиль") && Has("Автоматически исправлять"),
-                    "after saving the profile is shown as active");
+                    "the profile is active as soon as it is added");
+                EqualInt(1, saves);
+                EqualValue(ApplicationCorrectionMode.Automatic,
+                    new UserSettingsStore(log, directory).Current.ApplicationProfiles.Single(profile =>
+                        profile.ProcessName == app.ProcessName).Mode);
                 return true;
             }
             finally
@@ -6973,10 +6811,7 @@ var tests = new (string Name, Action Run)[]
 
                 var actionBounds = Descendants(form)
                     .OfType<Button>()
-                    .Where(button => button.Text is
-                        "Импорт и экспорт ▾" or
-                        "Отменить изменения" or
-                        "Сохранить")
+                    .Where(button => button.Text == "Импорт и экспорт ▾")
                     .Select(button => new
                     {
                         button.Text,
@@ -6995,7 +6830,7 @@ var tests = new (string Name, Action Run)[]
             }
         });
 
-        EqualInt(3, layout.actionBounds.Length);
+        EqualInt(1, layout.actionBounds.Length);
         foreach (var action in layout.actionBounds)
         {
             True(

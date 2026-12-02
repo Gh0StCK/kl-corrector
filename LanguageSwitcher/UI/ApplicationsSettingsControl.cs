@@ -112,6 +112,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
 
     public event Action? Changed;
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? ConfirmRemoval { get; set; }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<UnverifiedInputDialog>? ConfirmAccess { get; set; }
+
     public event Action? AddProfileRequested;
 
     public event Action<ForegroundApplicationIdentity>? AccessRequested;
@@ -773,7 +779,9 @@ internal sealed class ApplicationsSettingsControl : UserControl
         };
         _grid.CellValueChanged += (_, eventArgs) =>
         {
-            if (!_loading)
+            if (!_loading && eventArgs.ColumnIndex is 1 or 2 &&
+                eventArgs.RowIndex >= 0 && eventArgs.RowIndex < _grid.Rows.Count &&
+                _grid.Rows[eventArgs.RowIndex].Tag is ApplicationRowState)
             {
                 if (eventArgs.ColumnIndex == 1 &&
                     eventArgs.RowIndex >= 0 &&
@@ -798,7 +806,8 @@ internal sealed class ApplicationsSettingsControl : UserControl
                     using var dialog = new UnverifiedInputDialog(
                         $"{accessState.ProcessName}.exe",
                         accessState.ExecutablePath);
-                    dialog.ShowDialog(FindForm());
+                    if (ConfirmAccess is { } confirm) confirm(dialog);
+                    else dialog.ShowDialog(FindForm());
                     var replacement = dialog.Choice switch
                     {
                         UnverifiedInputChoice.Allow =>
@@ -1248,7 +1257,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
         }
 
         var row = _grid.SelectedRows[0];
-        if (!HasSavedApplicationSettings(row))
+        if (!HasSavedApplicationSettings(row) || ConfirmRemoval?.Invoke() == false)
         {
             return;
         }

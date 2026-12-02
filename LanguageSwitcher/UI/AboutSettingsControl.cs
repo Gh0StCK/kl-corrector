@@ -186,7 +186,14 @@ internal sealed class AboutSettingsControl : UserControl
         updates.Controls.Add(CreateUpdateRow(_checkUpdate, _openRelease, _updateStatus));
         page.Controls.Add(updates);
 
-        _automaticUpdates.CheckedChanged += (_, _) => UpdateModeChanged?.Invoke();
+        _automaticUpdates.CheckedChanged += (_, _) =>
+        {
+            if (_automaticUpdates.Checked) UpdateModeChanged?.Invoke();
+        };
+        _notifyUpdates.CheckedChanged += (_, _) =>
+        {
+            if (_notifyUpdates.Checked) UpdateModeChanged?.Invoke();
+        };
         _checkUpdate.Click += (_, _) => UpdateCheckRequested?.Invoke();
         _openRelease.Click += (_, _) => ReleasePageRequested?.Invoke();
         _updateStatus.TextChanged += (_, _) => page.PerformLayout();

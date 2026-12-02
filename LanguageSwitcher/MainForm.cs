@@ -29,6 +29,7 @@ public sealed class MainForm : Form
     private readonly UpdateCheckService _updateCheckService;
     private readonly Func<string?> _getUpdateInstallDirectory;
     private readonly Func<string, bool> _confirmManualUpdate;
+    private readonly Func<string, string, bool> _confirmSettingsAction;
     private CancellationTokenSource? _updateCheckCancellation = new();
     private UpdateCheckResult _availableUpdate;
     private bool _checkingForUpdates;
@@ -49,7 +50,9 @@ public sealed class MainForm : Form
     private bool _allowApplicationExit;
     private bool _controllerHasError;
     private bool _loading;
-    private bool _dirty;
+    private bool _autoStartEnabled;
+    private bool _restoringApplications;
+    private bool _confirmingSettings;
 
     public MainForm(
         DiagnosticLog diagnosticLog,
@@ -77,7 +80,8 @@ public sealed class MainForm : Form
         string? crashReportDirectory = null,
         UpdateCheckService? updateCheckService = null,
         Func<string?>? getUpdateInstallDirectory = null,
-        Func<string, bool>? confirmManualUpdate = null)
+        Func<string, bool>? confirmManualUpdate = null,
+        Func<string, string, bool>? confirmSettingsAction = null)
     {
         _diagnosticLog = diagnosticLog
             ?? throw new ArgumentNullException(nameof(diagnosticLog));
@@ -100,6 +104,7 @@ public sealed class MainForm : Form
         _getUpdateInstallDirectory = getUpdateInstallDirectory ??
             (() => VerifiedUpdateInstaller.FindRegisteredInstallation(Application.ExecutablePath));
         _confirmManualUpdate = confirmManualUpdate ?? ConfirmManualUpdate;
+        _confirmSettingsAction = confirmSettingsAction ?? ShowSettingsConfirmation;
 
         Text = "KL Corrector — настройки";
         Icon = AppIconProvider.ForWindow;
@@ -120,7 +125,6 @@ public sealed class MainForm : Form
         _applicationTracker.CurrentApplicationChanged +=
             OnCurrentApplicationChanged;
         _learningSignalStore.Changed += OnLearningSignalsChanged;
-        AcceptButton = _footer.SaveButton;
     }
 
     public event Action? HiddenToTray;
@@ -214,7 +218,7 @@ public sealed class MainForm : Form
                 }
                 else if (!startup)
                 {
-                    if (_confirmManualUpdate(version))
+                    if (DuringConfirmation(() => _confirmManualUpdate(version)))
                     {
                         if (!cancellationToken.IsCancellationRequested && !IsDisposed && !Disposing)
                             await DownloadAndOfferUpdateAsync(result, null, cancellationToken);
@@ -254,7 +258,7 @@ public sealed class MainForm : Form
 
     private bool HasRuleDraft() => _exceptionsSettings.HasPendingDraft() || _replacementsSettings.HasPendingDraft();
 
-    private bool HasPendingEdits() => _dirty || HasRuleDraft();
+    private bool HasPendingEdits() => _confirmingSettings || HasRuleDraft();
 
     private bool MayInstallAutomatically() => !HasPendingEdits() && _settingsStore.Current.AutoInstallUpdates;
 
@@ -307,8 +311,7 @@ public sealed class MainForm : Form
 
     public bool PrepareForApplicationExit()
     {
-        if (!ResolveUnsavedChanges(
-                "Сохранить изменения перед выходом из программы?"))
+        if (!ConfirmDiscardRuleDraft())
         {
             return false;
         }
@@ -362,15 +365,12 @@ public sealed class MainForm : Form
         using var dialog = new UnverifiedInputDialog(
             $"{processName}.exe",
             context.Application.ExecutablePath);
-        if (showSettings)
+        _ = DuringConfirmation(() =>
         {
-            dialog.ShowDialog(this);
-        }
-        else
-        {
+            if (showSettings) return dialog.ShowDialog(this);
             dialog.StartPosition = FormStartPosition.CenterScreen;
-            dialog.ShowDialog();
-        }
+            return dialog.ShowDialog();
+        });
 
         if (dialog.Choice == UnverifiedInputChoice.Later)
         {
@@ -477,15 +477,14 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (eventArgs.CloseReason == CloseReason.UserClosing && !HasPendingEdits() &&
-            !ConfirmApplicationExit())
+        if (eventArgs.CloseReason == CloseReason.UserClosing && !HasRuleDraft() &&
+            !DuringConfirmation(ConfirmApplicationExit))
         {
             eventArgs.Cancel = true;
             return;
         }
 
-        if (!ResolveUnsavedChanges(
-                "Сохранить изменения перед выходом из программы?"))
+        if (!ConfirmDiscardRuleDraft())
         {
             eventArgs.Cancel = true;
             return;
@@ -531,74 +530,6 @@ public sealed class MainForm : Form
         }
 
         base.Dispose(disposing);
-    }
-
-    protected override bool ProcessCmdKey(
-        ref Message message,
-        Keys keyData)
-    {
-        if (keyData == (Keys.Control | Keys.S))
-        {
-            if (_footer.SaveButton.Enabled)
-            {
-                SaveSettings();
-            }
-
-            return true;
-        }
-
-        return base.ProcessCmdKey(ref message, keyData);
-    }
-
-    internal LanguageSwitcherSettings CollectSettings()
-    {
-        var manualHotkey = _hotkeysSettings.ManualHotkey
-            ?? throw new InvalidDataException(
-                "Укажите сочетание для исправления последнего слова.");
-        var selectionHotkey = _hotkeysSettings.SelectionHotkey
-            ?? throw new InvalidDataException(
-                "Укажите сочетание для исправления выделенного текста.");
-        var profiles = _applicationsSettings.Profiles.ToList();
-        var unverifiedInputApplications =
-            _applicationsSettings.UnverifiedInputApplications.ToList();
-        var words = _exceptionsSettings.Words.ToList();
-        var rules = _replacementsSettings.Rules.ToList();
-
-        var conflict = rules
-            .Select(rule => rule.Source)
-            .FirstOrDefault(source =>
-                words.Contains(
-                    source,
-                    StringComparer.OrdinalIgnoreCase));
-        if (conflict is not null)
-        {
-            throw new InvalidDataException(
-                $"Слово «{conflict}» одновременно исключено и " +
-                "используется как источник замены.");
-        }
-
-        return new LanguageSwitcherSettings
-        {
-            SchemaVersion = 7,
-            DefaultMode = _generalSettings.DefaultMode,
-            StartMinimizedToTray =
-                _generalSettings.StartMinimizedToTray,
-            ShowAccessRequestNotifications =
-                _generalSettings.ShowAccessRequestNotifications,
-            PlayBlockedHotkeySound =
-                _generalSettings.PlayBlockedHotkeySound,
-            EnableShortPhraseCorrection =
-                _generalSettings.EnableShortPhraseCorrection,
-            UseDarkTheme = _generalSettings.UseDarkTheme,
-            AutoInstallUpdates = _aboutSettings.AutoInstallUpdates,
-            ApplicationProfiles = profiles,
-            UnverifiedInputApplications =
-                unverifiedInputApplications,
-            ManualCorrectionHotkey = manualHotkey,
-            SelectionCorrectionHotkey = selectionHotkey,
-            ExcludedWords = words,
-            UserRules = rules
-        };
     }
 
     private void BuildInterface()
@@ -667,12 +598,7 @@ public sealed class MainForm : Form
 
     private void SubscribeToEditorEvents()
     {
-        _generalSettings.Changed += () =>
-        {
-            if (UiAppearance.UseDarkTheme != _generalSettings.UseDarkTheme)
-                UiAppearance.SetDarkTheme(_generalSettings.UseDarkTheme);
-            MarkDirty();
-        };
+        _generalSettings.Changed += SaveGeneralSettings;
         _header.PauseToggleRequested += () => PauseToggleRequested?.Invoke();
         _suggestionsSettings.OpenRequested += ShowPersonalizationManagement;
 #if BETA_DIAGNOSTICS
@@ -680,7 +606,10 @@ public sealed class MainForm : Form
         _diagnosticsSettings.RecognitionJournalRequested += ShowRecognitionJournal;
 #endif
         _diagnosticsSettings.CrashReportsRequested += OpenCrashReports;
-        _applicationsSettings.Changed += MarkDirty;
+        _applicationsSettings.Changed += SaveApplicationSettings;
+        _applicationsSettings.ConfirmRemoval = () => ConfirmSettingsAction(
+            "Удалить профиль и настройки доступа выбранного приложения?", "Удаление настроек");
+        _applicationsSettings.ConfirmAccess = dialog => DuringConfirmation(() => dialog.ShowDialog(this));
         _applicationsSettings.AddProfileRequested +=
             AddCurrentApplication;
         _applicationsSettings.AccessRequested +=
@@ -691,17 +620,19 @@ public sealed class MainForm : Form
             RefreshHeader;
         _applicationsSettings.PendingApplicationCountChanged +=
             UpdateApplicationsNavigationTitle;
-        _exceptionsSettings.Changed += MarkDirty;
-        _replacementsSettings.Changed += MarkDirty;
-        _hotkeysSettings.Changed += MarkDirty;
-        _aboutSettings.UpdateModeChanged += MarkDirty;
+        _exceptionsSettings.Commit = SaveExcludedWords;
+        _exceptionsSettings.ConfirmRemoval = () => ConfirmSettingsAction(
+            "Удалить выбранное исключение?", "Удаление исключения");
+        _replacementsSettings.Commit = SaveReplacementRules;
+        _replacementsSettings.ConfirmRemoval = () => ConfirmSettingsAction(
+            "Удалить выбранную замену?", "Удаление замены");
+        _hotkeysSettings.Changed += SaveHotkeys;
+        _aboutSettings.UpdateModeChanged += SaveUpdateMode;
         _aboutSettings.UpdateCheckRequested += async () => await CheckForUpdatesAsync(startup: false);
         _aboutSettings.ReleasePageRequested += OpenUpdateReleasePage;
 
         _footer.ImportRequested += ImportSettings;
         _footer.ExportRequested += () => ExportSettings(SelectExportPath);
-        _footer.CancelChangesRequested += LoadSettings;
-        _footer.SaveRequested += () => SaveSettings();
     }
 
     private void LoadSettings()
@@ -710,26 +641,16 @@ public sealed class MainForm : Form
         try
         {
             var settings = _settingsStore.Current;
-            var autoStart = false;
             try
             {
-                autoStart = _autoStartService.IsEnabled();
+                _autoStartEnabled = _autoStartService.IsEnabled();
             }
             catch (Exception exception)
             {
-                _diagnosticLog.Error(
-                    "AutoStartStateReadFailed",
-                    exception);
+                _diagnosticLog.Error("AutoStartStateReadFailed", exception);
             }
 
-            _generalSettings.LoadValues(
-                settings.DefaultMode,
-                autoStart,
-                settings.StartMinimizedToTray,
-                settings.ShowAccessRequestNotifications,
-                settings.PlayBlockedHotkeySound,
-                settings.EnableShortPhraseCorrection,
-                settings.UseDarkTheme);
+            LoadGeneralSettings(settings);
             UiAppearance.SetDarkTheme(settings.UseDarkTheme);
             _aboutSettings.LoadUpdateMode(settings.AutoInstallUpdates,
                 _updateCheckService.HasTrustedKey);
@@ -746,7 +667,7 @@ public sealed class MainForm : Form
             _hotkeysSettings.LoadHotkeys(
                 settings.ManualCorrectionHotkey,
                 settings.SelectionCorrectionHotkey);
-            SetDirty(false);
+            _footer.SetSaveError(null);
             RefreshHeader();
         }
         finally
@@ -824,143 +745,196 @@ public sealed class MainForm : Form
         _suggestionsSettings.SetCounts(active, proposed);
     }
 
-    private bool SaveSettings()
+    private void LoadGeneralSettings(LanguageSwitcherSettingsSnapshot settings) =>
+        _generalSettings.LoadValues(
+            settings.DefaultMode,
+            _autoStartEnabled,
+            settings.StartMinimizedToTray,
+            settings.ShowAccessRequestNotifications,
+            settings.PlayBlockedHotkeySound,
+            settings.EnableShortPhraseCorrection,
+            settings.UseDarkTheme);
+
+    private void SaveGeneralSettings()
     {
-        if (!TryValidateEditor(out var validationMessage))
+        if (_loading) return;
+
+        if (_generalSettings.AutoStart != _autoStartEnabled)
         {
-            _footer.SetChangeState(dirty: true, valid: false);
-            MessageBox.Show(
-                this,
-                validationMessage,
-                "Исправьте настройки",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            FocusFirstValidationError();
-            return false;
+            try
+            {
+                _autoStartService.SetEnabled(_generalSettings.AutoStart);
+                _autoStartEnabled = _generalSettings.AutoStart;
+                _footer.SetSaveError(null);
+            }
+            catch (Exception exception)
+            {
+                LoadGeneralSettings(_settingsStore.Current);
+                ReportSaveError(exception);
+            }
+
+            return;
         }
 
-        var previousSettings = _settingsStore.Current;
-        var settingsWereSaved = false;
-        bool? previousAutoStart = null;
-        var requestedAutoStart = _generalSettings.AutoStart;
-
-        try
-        {
-            Validate();
-            var settings = CollectSettings();
-            previousAutoStart = _autoStartService.IsEnabled(out var needsStartupMigration);
-
-            _settingsStore.Save(settings);
-            settingsWereSaved = true;
-
-            if (previousAutoStart.Value != requestedAutoStart || (requestedAutoStart && needsStartupMigration))
+        if (PersistSettings(settings =>
             {
-                _autoStartService.SetEnabled(requestedAutoStart);
-            }
-
-            _diagnosticLog.Info("MainSettingsSaved");
-            SetDirty(false);
-            RefreshHeader();
-            return true;
+                settings.DefaultMode = _generalSettings.DefaultMode;
+                settings.StartMinimizedToTray = _generalSettings.StartMinimizedToTray;
+                settings.ShowAccessRequestNotifications = _generalSettings.ShowAccessRequestNotifications;
+                settings.PlayBlockedHotkeySound = _generalSettings.PlayBlockedHotkeySound;
+                settings.EnableShortPhraseCorrection = _generalSettings.EnableShortPhraseCorrection;
+                settings.UseDarkTheme = _generalSettings.UseDarkTheme;
+            }) is not null)
+        {
+            LoadGeneralSettings(_settingsStore.Current);
         }
-        catch (Exception exception)
+        else if (UiAppearance.UseDarkTheme != _settingsStore.Current.UseDarkTheme)
         {
-            var rollbackErrors = new List<Exception>();
-
-            if (settingsWereSaved)
-            {
-                try
-                {
-                    _settingsStore.Save(previousSettings.ToEditable());
-                }
-                catch (Exception rollbackException)
-                {
-                    rollbackErrors.Add(rollbackException);
-                }
-            }
-
-            if (previousAutoStart.HasValue &&
-                previousAutoStart.Value != requestedAutoStart)
-            {
-                try
-                {
-                    _autoStartService.SetEnabled(previousAutoStart.Value);
-                }
-                catch (Exception rollbackException)
-                {
-                    rollbackErrors.Add(rollbackException);
-                }
-            }
-
-            _diagnosticLog.Error("MainSettingsSaveFailed", exception, new
-            {
-                SettingsWereSaved = settingsWereSaved,
-                RollbackSucceeded = rollbackErrors.Count == 0,
-                RollbackErrorCount = rollbackErrors.Count
-            });
-            RefreshHeader();
-
-            var message = rollbackErrors.Count == 0
-                ? exception.Message
-                : $"{exception.Message}\n\n" +
-                  "Не удалось полностью вернуть предыдущие настройки. " +
-                  "Перезапустите программу и проверьте их ещё раз.";
-
-            MessageBox.Show(
-                this,
-                message,
-                "Не удалось сохранить настройки",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            return false;
+            UiAppearance.SetDarkTheme(_settingsStore.Current.UseDarkTheme);
         }
     }
 
-    private bool TryValidateEditor(out string message)
+    private void SaveApplicationSettings()
+    {
+        if (_loading || _restoringApplications) return;
+
+        if (PersistSettings(settings =>
+            {
+                settings.ApplicationProfiles = _applicationsSettings.Profiles.ToList();
+                settings.UnverifiedInputApplications = _applicationsSettings.UnverifiedInputApplications.ToList();
+            }) is null)
+        {
+            RefreshHeader();
+            return;
+        }
+
+        // A combo-box commit can be inside a DataGridView event that forbids rebuilding rows.
+        _restoringApplications = true;
+        void RestoreApplications()
+        {
+            try
+            {
+                var current = _settingsStore.Current;
+                _applicationsSettings.LoadApplications(current.ApplicationProfiles, current.UnverifiedInputApplications);
+                RefreshHeader();
+            }
+            finally
+            {
+                _restoringApplications = false;
+            }
+        }
+
+        if (IsHandleCreated) BeginInvoke(RestoreApplications);
+        else RestoreApplications();
+    }
+
+    private string? SaveExcludedWords(IReadOnlyList<string> words) =>
+        GetRuleConflict(words, _settingsStore.Current.UserRules) ??
+        PersistSettings(settings => settings.ExcludedWords = words.ToList());
+
+    private string? SaveReplacementRules(IReadOnlyList<UserCorrectionRule> rules) =>
+        GetRuleConflict(_settingsStore.Current.ExcludedWords, rules) ??
+        PersistSettings(settings => settings.UserRules = rules.ToList());
+
+    private static string? GetRuleConflict(IEnumerable<string> words, IEnumerable<UserCorrectionRule> rules)
+    {
+        var excluded = new HashSet<string>(words, StringComparer.OrdinalIgnoreCase);
+        var conflict = rules.FirstOrDefault(rule => excluded.Contains(rule.Source));
+        return conflict is null
+            ? null
+            : $"Слово «{conflict.Source}» одновременно исключено и используется как источник замены.";
+    }
+
+    private void SaveHotkeys()
+    {
+        if (_loading || !_hotkeysSettings.IsValid ||
+            _hotkeysSettings.ManualHotkey is not { } manual ||
+            _hotkeysSettings.SelectionHotkey is not { } selection)
+        {
+            return;
+        }
+
+        if (PersistSettings(settings =>
+            {
+                settings.ManualCorrectionHotkey = manual;
+                settings.SelectionCorrectionHotkey = selection;
+            }) is not null)
+        {
+            var current = _settingsStore.Current;
+            _hotkeysSettings.LoadHotkeys(current.ManualCorrectionHotkey, current.SelectionCorrectionHotkey);
+        }
+    }
+
+    private void SaveUpdateMode()
+    {
+        if (_loading) return;
+        var automatic = _aboutSettings.AutoInstallUpdates;
+        if (automatic == _settingsStore.Current.AutoInstallUpdates) return;
+
+        if ((!automatic || ConfirmSettingsAction(
+                "Разрешить KL Corrector автоматически скачивать и устанавливать проверенные обновления?",
+                "Автоматические обновления")) &&
+            PersistSettings(settings => settings.AutoInstallUpdates = automatic) is null)
+        {
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            _aboutSettings.LoadUpdateMode(_settingsStore.Current.AutoInstallUpdates, _updateCheckService.HasTrustedKey);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private string? PersistSettings(Action<LanguageSwitcherSettings> edit)
     {
         try
         {
-            var settings = CollectSettings();
-            _ = new LanguageSwitcherSettingsSnapshot(
-                excludedWords: settings.ExcludedWords,
-                userRules: settings.UserRules,
-                defaultMode: settings.DefaultMode,
-                applicationProfiles: settings.ApplicationProfiles,
-                manualCorrectionHotkey:
-                    settings.ManualCorrectionHotkey,
-                selectionCorrectionHotkey:
-                    settings.SelectionCorrectionHotkey,
-                unverifiedInputApplications:
-                    settings.UnverifiedInputApplications);
-            message = string.Empty;
-            return true;
+            var settings = _settingsStore.Current.ToEditable();
+            edit(settings);
+            _settingsStore.Save(settings);
         }
         catch (Exception exception) when (
-            exception is ArgumentException or InvalidDataException)
+            exception is ArgumentException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            message = exception.Message;
-            return false;
+            return ReportSaveError(exception);
         }
+
+        _footer.SetSaveError(null);
+        return null;
     }
 
-    private bool ResolveUnsavedChanges(string prompt)
+    private string ReportSaveError(Exception exception)
     {
-        var hasDraft = HasRuleDraft();
-        if (!_dirty && !hasDraft)
-        {
-            return true;
-        }
+        _diagnosticLog.Error("MainSettingsSaveFailed", exception);
+        const string message = "Не удалось сохранить настройку. Изменение не применено.";
+        _footer.SetSaveError(message);
+        return message;
+    }
 
-        using var dialog = new UnsavedChangesDialog(
-            hasDraft ? "Есть незавершённое правило. Выйти без сохранения изменений?" : prompt,
-            canSave: !hasDraft);
-        dialog.ShowDialog(this);
-        return dialog.Choice switch
-        {
-            UnsavedChangesChoice.Save when !hasDraft => SaveSettings(),
-            UnsavedChangesChoice.Discard => DiscardChanges(),
-            _ => false
-        };
+    private bool ConfirmDiscardRuleDraft() => !HasRuleDraft() || DuringConfirmation(() =>
+    {
+        using var dialog = new UnsavedChangesDialog("Есть незавершённое правило. Выйти, не применяя его?");
+        return dialog.ShowDialog(this) == DialogResult.No;
+    });
+
+    private bool ConfirmSettingsAction(string message, string title) =>
+        DuringConfirmation(() => _confirmSettingsAction(message, title));
+
+    private bool ShowSettingsConfirmation(string message, string title) =>
+        MessageBox.Show(this, message, title, MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    private T DuringConfirmation<T>(Func<T> action)
+    {
+        var previous = _confirmingSettings;
+        _confirmingSettings = true;
+        try { return action(); }
+        finally { _confirmingSettings = previous; }
     }
 
     private bool ConfirmApplicationExit()
@@ -974,12 +948,6 @@ public sealed class MainForm : Form
             MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button1);
         return result == DialogResult.OK;
-    }
-
-    private bool DiscardChanges()
-    {
-        LoadSettings();
-        return true;
     }
 
     private void AddCurrentApplication()
@@ -1012,19 +980,10 @@ public sealed class MainForm : Form
 
     private void ImportSettings()
     {
-        if (HasPendingEdits())
+        if (HasRuleDraft() && !ConfirmSettingsAction(
+                "Импорт заменит настройки и сбросит незавершённое правило. Продолжить?", "Импорт настроек"))
         {
-            var discard = MessageBox.Show(
-                this,
-                "Импорт заменит несохранённые изменения. Продолжить?",
-                "Импорт настроек",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
-            if (discard != DialogResult.Yes)
-            {
-                return;
-            }
+            return;
         }
 
         using var dialog = new OpenFileDialog
@@ -1032,7 +991,7 @@ public sealed class MainForm : Form
             Title = "Импорт настроек KL Corrector",
             Filter = "JSON-файлы (*.json)|*.json|Все файлы (*.*)|*.*"
         };
-        if (dialog.ShowDialog(this) != DialogResult.OK)
+        if (DuringConfirmation(() => dialog.ShowDialog(this)) != DialogResult.OK)
         {
             return;
         }
@@ -1059,13 +1018,13 @@ public sealed class MainForm : Form
     {
         using var dialog = new SaveFileDialog
         {
-            Title = "Экспорт сохранённых настроек KL Corrector",
+            Title = "Экспорт настроек KL Corrector",
             Filter = "JSON-файлы (*.json)|*.json",
             DefaultExt = "json",
             AddExtension = true,
             FileName = "kl-corrector-settings.json"
         };
-        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+        return DuringConfirmation(() => dialog.ShowDialog(this)) == DialogResult.OK ? dialog.FileName : null;
     }
 
     internal void ExportSettings(Func<string?> selectPath)
@@ -1202,33 +1161,4 @@ public sealed class MainForm : Form
         }
     }
 
-    private void MarkDirty()
-    {
-        if (_loading)
-        {
-            return;
-        }
-
-        SetDirty(true);
-    }
-
-    private void SetDirty(bool dirty)
-    {
-        _dirty = dirty;
-        var valid = !dirty || TryValidateEditor(out _);
-        _footer.SetChangeState(dirty, valid);
-    }
-
-    private void FocusFirstValidationError()
-    {
-        if (!_hotkeysSettings.IsValid)
-        {
-            _navigation.SelectPage(_hotkeysSettings);
-            _hotkeysSettings.FocusFirstInvalidField();
-            return;
-        }
-
-        _navigation.SelectPage(_replacementsSettings);
-        _replacementsSettings.FocusFirstInput();
-    }
 }
