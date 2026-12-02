@@ -2897,6 +2897,11 @@ var tests = new (string Name, Action Run)[]
             "0.9.0-beta.1",
             AppVersionInfo.GetBuildLabel(
                 "0.9.0-beta.1"));
+        const string signedBuild = "0.9.0-beta.8+Release.20261201-233754.direct-input.b65d296a679315149dff72a884c7f42a754f6d08";
+        Equal("Release 20261201-233754", AppVersionInfo.GetBuildLabel(signedBuild, compact: true));
+        Equal("Release 20261201-233754.direct-input.b65d296a679315149dff72a884c7f42a754f6d08",
+            AppVersionInfo.GetBuildLabel(signedBuild));
+        Equal("0.9.0-beta.1", AppVersionInfo.GetBuildLabel("0.9.0-beta.1", compact: true));
         Equal(
             "0.9.0-beta.1",
             AppVersionInfo.GetProductVersion(
@@ -4895,6 +4900,8 @@ var tests = new (string Name, Action Run)[]
     ("Settings replacement reference editor stays comfortable across themes and scales", ReplacementsVisualTests.EditorRemainsComfortableAndContained),
     ("Settings replacement reference fits the actual main window in both themes", AppearanceTests.ReplacementReferenceInMainWindow),
     ("Settings replacement framed fields keep accessible names and click focus", ReplacementsVisualTests.FramedInputsKeepNamesAndFocus),
+    ("Settings About aligns cards and scrolls to updates only when needed", AppearanceTests.AboutCardsAlignAndKeepUpdatesReachable),
+    ("Settings About copies the full build identifier", AppearanceTests.AboutCopiesTheFullBuild),
     ("Settings visual reference reaches every page", AppearanceTests.ReferenceStyleReachesEveryPage),
     ("Settings update check selects the newest eligible release", UpdateCheckTests.SelectsNewestEligibleRelease),
     ("Settings update check uses the public release feed", UpdateCheckTests.ReadsPublicReleaseFeedWithoutApiQuota),
@@ -5164,7 +5171,7 @@ var tests = new (string Name, Action Run)[]
                     .OfType<Label>()
                     .Any(label =>
                         label.Text ==
-                        $"Сборка: {AppVersionInfo.BuildLabel}");
+                        $"Сборка: {AppVersionInfo.ShortBuildLabel}");
                 var startMinimized = descendants
                     .OfType<CheckBox>()
                     .Single(checkBox =>

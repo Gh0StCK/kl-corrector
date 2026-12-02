@@ -493,6 +493,75 @@ internal static class AppearanceTests
         }
     });
 
+    internal static void AboutCardsAlignAndKeepUpdatesReachable() => WithWindow((form, _, _, _) =>
+    {
+        form.Scale(new SizeF(1.25F, 1.25F));
+        form.Size = new Size(1366, 718);
+        form.ShowUpdateSettings();
+        var page = Descendants(form).OfType<AboutSettingsControl>().Single();
+        var version = FindCard("Информация о версии");
+        var privacy = FindCard("Конфиденциальность");
+        var updates = FindCard("Обновления");
+        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
+        foreach (var enabled in new[] { false, true })
+        {
+            dark.Checked = enabled;
+            Application.DoEvents();
+            Require(version.Top == privacy.Top && version.Bottom == privacy.Bottom,
+                $"About cards have different borders: version={version.Bounds}; privacy={privacy.Bounds}.");
+            Require(!page.VerticalScroll.Visible,
+                $"The compact About page should fit at 1366x718 and simulated 125%: page={page.ClientSize}; " +
+                string.Join("; ", Descendants(page).Where(control => control.Visible && control is Panel or Label)
+                    .Select(control => $"{control.GetType().Name}/{control.Text}={control.Bounds}, pref={control.PreferredSize}")));
+            CaptureReference(form, $"about-125-{(enabled ? "dark" : "light")}");
+        }
+
+        form.Size = form.MinimumSize;
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(button => button.Text == "Общие").PerformClick();
+        const string longStatus = "Тихое обновление недоступно для этой копии. Откройте выпуск.";
+        page.ShowUpdateStatus(longStatus, hasRelease: true);
+        form.ShowUpdateSettings();
+        Application.DoEvents();
+        var actions = Descendants(updates).OfType<Button>().Where(button => button.Visible).ToArray();
+        Require(page.VerticalScroll.Visible, "At minimum size updates must remain reachable by scrolling.");
+        Require(actions.Length == 2, "Both update actions must remain visible after a release is found.");
+        var status = Descendants(updates).OfType<Label>().Single(label => label.Text == longStatus);
+        foreach (var action in actions.Cast<Control>().Append(status))
+        {
+            page.ScrollControlIntoView(action);
+            var bounds = page.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
+            Require(page.ClientRectangle.Contains(bounds), $"Scrolling must fully reveal '{action.Text}'.");
+            Require(action.Parent!.ClientRectangle.Contains(action.Bounds) &&
+                updates.ClientRectangle.Contains(updates.RectangleToClient(action.RectangleToScreen(action.ClientRectangle))),
+                $"The update card must not clip '{action.Text}' after wrapping.");
+        }
+        var cardBounds = page.RectangleToClient(updates.RectangleToScreen(updates.ClientRectangle));
+        Require(page.ClientSize.Width - cardBounds.Right >= UiSpacing.Small,
+            "The card must leave a gap beside the scrollbar.");
+
+        SettingsCard FindCard(string title) => Descendants(page).OfType<Label>()
+            .Single(label => label.Text == title).Parent!.Parent as SettingsCard ??
+                throw new InvalidOperationException("Missing card: " + title);
+    });
+
+    internal static void AboutCopiesTheFullBuild() => WithWindow((form, _, _, _) =>
+    {
+        string? copied = null;
+        using var host = new Form { ClientSize = new Size(900, 600) };
+        using var page = new AboutSettingsControl(text => copied = text);
+        host.Controls.Add(page);
+        host.Show(form);
+        Application.DoEvents();
+        Require(Descendants(page).OfType<Label>().Any(label => label.Text == $"Сборка: {AppVersionInfo.ShortBuildLabel}"),
+            "The card must display the compact build label.");
+        var copy = Descendants(page).OfType<Button>().Single(button => button.Text == "Копировать сборку");
+        Require(copy.Visible && copy.TabStop, "Copy must be accessible by keyboard.");
+        copy.PerformClick();
+        Require(copied == AppVersionInfo.BuildLabel && copied != AppVersionInfo.ShortBuildLabel,
+            "Copy must include the complete build data, including the suffix.");
+    });
+
     internal static void ReferenceStyleReachesEveryPage() => WithWindow((form, _, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
