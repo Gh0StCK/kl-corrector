@@ -690,6 +690,11 @@ var tests = new (string Name, Action Run)[]
                 new StringReader("word not-a-number");
             FrequencyLexicon.Load(invalidReader);
         });
+        Throws<InvalidDataException>(() =>
+        {
+            using var extraFieldReader = new StringReader("word\t 10 extra");
+            FrequencyLexicon.Load(extraFieldReader);
+        });
     }),
     ("Frequency lexicon preserves exact scores and zero evidence boundaries", () =>
     {
@@ -1118,10 +1123,6 @@ var tests = new (string Name, Action Run)[]
         True(
             initialization.Milliseconds < 1_000,
             "recognition initialization exceeded 1 second");
-        True(
-            initialization.AllocatedBytes < 100_000_000,
-            "recognition initialization allocated over 100 MB");
-
         Console.WriteLine(
             $"      Initialization: " +
             $"{initialization.Milliseconds:F1} ms, " +
@@ -1132,6 +1133,9 @@ var tests = new (string Name, Action Run)[]
             $"{performance.AllocatedBytesPerEvaluation:F0} B/decision, " +
             $"{performance.EvaluationCount:N0} decisions in " +
             $"{performance.Elapsed.TotalMilliseconds:F0} ms");
+        True(
+            initialization.AllocatedBytes < 20 * 1_048_576,
+            "recognition initialization allocated 20 MiB or more");
     }),
     ("Frequency evidence analyzer keeps validation separate", () =>
     {
@@ -1458,6 +1462,17 @@ var tests = new (string Name, Action Run)[]
         Greater(
             russianModel.Score("привет"),
             russianModel.Score("руддщ"));
+
+        using var sampleReader = new StringReader("\U00010400\t60\n\U00010428  80");
+        var sample = NGramModel.Load(sampleReader);
+        EqualInt(1, sample.EntryCount);
+        True(Math.Abs(sample.Score("\U00010400") - 91D) < 1e-12,
+            "Case normalization or the last weight of the duplicate n-gram changed.");
+        Throws<InvalidDataException>(() =>
+        {
+            using var extraFieldReader = new StringReader("ab 10 extra");
+            NGramModel.Load(extraFieldReader);
+        });
     }),
     ("Recognition token classifier preserves boundaries and precedence", () =>
     {
@@ -7263,6 +7278,8 @@ var tests = new (string Name, Action Run)[]
         InputScenarioMatrix.ValidateKeyboardMatrix()),
     ("Input numeric keypad preserves physical alternatives", () =>
         InputScenarioMatrix.ValidateNumericKeypad()),
+    ("Input numpad punctuation cannot become layout letters", () =>
+        InputScenarioMatrix.ValidateNumpadPunctuationRecognition()),
     ("Input Polish QWERTY and numpad stay in one bounded token", () =>
         InputScenarioMatrix.ValidatePolishAndNumpadBuffer()),
     ("Input layout letters never split a whole token", () =>
@@ -7814,8 +7831,8 @@ var tests = new (string Name, Action Run)[]
         Equal("Fresh", observed.Path.ToString());
         Equal("Injection", observed.FailureStage ?? string.Empty);
 
-        // An invalid virtual key fails before any native input is emitted.
-        // This exercises the real replay cleanup without touching user input.
+        // A release survives the focus-loss filter as well as ordinary replay.
+        // Its invalid virtual key fails before either branch can emit native input.
         var deferredType = typeof(KeyboardHook).GetNestedType(
             "DeferredKeyEvent", BindingFlags.NonPublic)!;
         var deferred = (System.Collections.IList)typeof(KeyboardHook)
@@ -7827,7 +7844,7 @@ var tests = new (string Name, Action Run)[]
                 () => true,
                 () => true,
                 () => deferred.Add(Activator.CreateInstance(
-                    deferredType, new object[] { uint.MaxValue, 0U, false, false })!),
+                    deferredType, new object[] { uint.MaxValue, 0U, false, true })!),
                 out observed));
         True(observed.Dispatched,
             "completed operation was lost after replay failure");
@@ -8323,6 +8340,33 @@ var tests = new (string Name, Action Run)[]
                 new CorrectionCandidate("привет", ' '),
                 out _),
             "the cycle must not cross input fields");
+    }),
+    ("Input manual cycle keeps the original keypad punctuation", () =>
+    {
+        var buffer = new AnalysisTokenBuffer();
+        foreach (var character in "k.,k") buffer.Append(character);
+        buffer.Append('.', literalPunctuation: true);
+        Equal("k.,k.", buffer.Complete(out var originalLiteralIndex) ?? string.Empty);
+
+        var focus = new InputFocusIdentity((nint)1, (nint)2, 3, "keypad-focus");
+        var original = new CorrectionCandidate("k.,k.", ' ');
+        var cycle = ManualCorrectionCycle.AfterCorrection(
+            focus, original, "люблю", alternateLiteralPunctuationIndex: originalLiteralIndex);
+        True(cycle.TryGetAlternate(
+            focus, new CorrectionCandidate("люблю", ' '), out var alternate, out _),
+            "manual cycle did not restore the typed word");
+
+        buffer.RestoreWord(alternate, cycle.AlternateLiteralPunctuationIndex, afterSpace: true);
+        buffer.ReopenAfterSpace(alternate);
+        Equal("k.,k.", buffer.Complete(out var restoredLiteralIndex) ?? string.Empty);
+        EqualInt(4, restoredLiteralIndex);
+    }),
+    ("Input keypad punctuation survives replacing the word beside it", () =>
+    {
+        EqualInt(4, CorrectionTextComposer.PreservePunctuationIndex("любл.", "любл", 4, 4));
+        EqualInt(4, CorrectionTextComposer.PreservePunctuationIndex("люблю.", "люблю", 4, 5));
+        EqualInt(0, CorrectionTextComposer.PreservePunctuationIndex(".люблю", "люблю", 4, 0));
+        EqualInt(-1, CorrectionTextComposer.PreservePunctuationIndex("люблю.", "люблю.", 4, 5));
     }),
     ("Input manual Break uses a physical alternative only without text direction", () =>
     {

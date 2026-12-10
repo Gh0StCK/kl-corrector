@@ -63,25 +63,23 @@ public sealed class NGramModel
         var weights = new Dictionary<ulong, double>();
         string? line;
         var lineNumber = 0;
+        Span<Range> fields = stackalloc Range[3];
+        Span<char> normalizedNGram = stackalloc char[3];
 
         while ((line = reader.ReadLine()) is not null)
         {
             lineNumber++;
-            var trimmed = line.Trim();
+            var trimmed = line.AsSpan().Trim();
 
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+            if (trimmed.IsEmpty || trimmed[0] == '#')
             {
                 continue;
             }
 
-            var parts = trimmed.Split(
-                [' ', '\t'],
-                StringSplitOptions.RemoveEmptyEntries);
-
-            if (parts.Length != 2 ||
-                parts[0].Length is not (2 or 3) ||
+            if (trimmed.SplitAny(fields, " \t", StringSplitOptions.RemoveEmptyEntries) != 2 ||
+                trimmed[fields[0]].Length is not (2 or 3) ||
                 !double.TryParse(
-                    parts[1],
+                    trimmed[fields[1]],
                     NumberStyles.Float,
                     CultureInfo.InvariantCulture,
                     out var weight) ||
@@ -91,8 +89,8 @@ public sealed class NGramModel
                     $"Некорректная n-грамма в строке {lineNumber}: {line}");
             }
 
-            var normalizedNGram = parts[0].ToLowerInvariant();
-            weights[CreateKey(normalizedNGram)] = weight / 100D;
+            var length = trimmed[fields[0]].ToLowerInvariant(normalizedNGram);
+            weights[CreateKey(normalizedNGram[..length])] = weight / 100D;
         }
 
         if (weights.Count == 0)
@@ -132,9 +130,6 @@ public sealed class NGramModel
                (coverage * CoverageWeight +
                 averageFrequency * FrequencyWeight);
     }
-
-    private static ulong CreateKey(string ngram) =>
-        CreateKey(ngram.AsSpan());
 
     private static ulong CreateKey(ReadOnlySpan<char> ngram)
     {

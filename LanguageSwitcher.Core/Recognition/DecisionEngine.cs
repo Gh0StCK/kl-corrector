@@ -36,7 +36,14 @@ public sealed class DecisionEngine
     public CorrectionDecision Evaluate(
         string token,
         UserCorrectionPolicy? userPolicy,
-        DetectedLanguage preferredLanguage)
+        DetectedLanguage preferredLanguage) =>
+        Evaluate(token, userPolicy, preferredLanguage, hasLiteralPunctuation: false);
+
+    public CorrectionDecision Evaluate(
+        string token,
+        UserCorrectionPolicy? userPolicy,
+        DetectedLanguage preferredLanguage,
+        bool hasLiteralPunctuation)
     {
         ArgumentNullException.ThrowIfNull(token);
 
@@ -109,7 +116,10 @@ public sealed class DecisionEngine
                     return CreateUserRuleDecision(layoutKeySource, layoutKeyReplacement);
                 }
 
-                return resolvedLayoutKeyDecision;
+                if (!hasLiteralPunctuation)
+                {
+                    return resolvedLayoutKeyDecision;
+                }
             }
 #if BETA_DIAGNOSTICS
             rejectedLayoutCandidate = layoutKeyDecision;

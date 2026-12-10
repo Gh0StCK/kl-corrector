@@ -670,10 +670,7 @@ public sealed partial class GlobalInputController : IDisposable
                     {
                         // Both buffers must describe the same on-screen word
                         // after its only trailing space has been removed.
-                        foreach (var letter in _wordBuffer.CurrentWord)
-                        {
-                            _analysisTokenBuffer.Append(letter);
-                        }
+                        _analysisTokenBuffer.ReopenAfterSpace(_wordBuffer.CurrentWord);
                     }
                     else
                     {
@@ -763,7 +760,9 @@ public sealed partial class GlobalInputController : IDisposable
 
         if (automaticMode)
         {
-            _analysisTokenBuffer.Append(character);
+            _analysisTokenBuffer.Append(character,
+                literalPunctuation: KeyboardCharacterTranslator.IsNumpadOperator(
+                    keyboardEvent.VirtualKeyCode));
         }
 
         var isNumericDecimal =
@@ -860,19 +859,26 @@ public sealed partial class GlobalInputController : IDisposable
         var recordManualLearning = false;
         var conversionAvailable = false;
         var learningReplacement = string.Empty;
+        var originalLiteralPunctuationIndex = candidateSource == "CaretWord"
+            ? -1
+            : _analysisTokenBuffer.GetLiteralPunctuationIndex(
+                candidate.Text.Length, candidate.TrailingCharacter == ' ');
+        var replacementLiteralPunctuationIndex = -1;
         string replacement;
 
-        if (_manualCorrectionCycle?.TryGetAlternate(
+        if (_manualCorrectionCycle is { } manualCycle && manualCycle.TryGetAlternate(
                 _inputContextTracker.Current,
                 candidate,
                 out var alternate,
-                out var alternateLayout) == true)
+                out var alternateLayout))
         {
             replacement = alternate;
             targetLanguage = alternateLayout != KeyboardLanguage.Unknown
                 ? alternateLayout
                 : ToKeyboardLanguage(DetectLanguage(replacement));
             correctionSource = "ManualCycle";
+            replacementLiteralPunctuationIndex =
+                manualCycle.AlternateLiteralPunctuationIndex;
         }
         else if (_settingsStore.Current.UserPolicy.TryGetReplacement(
                 candidate.Text,
@@ -897,6 +903,8 @@ public sealed partial class GlobalInputController : IDisposable
                 candidate.Text,
                 manualCore,
                 coreUserReplacement);
+            replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+                candidate.Text, manualCore, coreUserReplacement.Length, originalLiteralPunctuationIndex);
             targetLanguage = ToKeyboardLanguage(
                 DetectLanguage(coreUserReplacement));
             correctionSource = "UserRule";
@@ -909,6 +917,7 @@ public sealed partial class GlobalInputController : IDisposable
         {
             _manualCorrectionCycle = null;
             replacement = physicalReplacement;
+            replacementLiteralPunctuationIndex = originalLiteralPunctuationIndex;
             targetLanguage = physicalTargetLanguage;
             correctionSource = "PhysicalKey";
             conversionAvailable = true;
@@ -917,6 +926,8 @@ public sealed partial class GlobalInputController : IDisposable
         {
             _manualCorrectionCycle = null;
             var replacementCore = _layoutMapper.ConvertLayout(manualCore);
+            replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+                candidate.Text, manualCore, replacementCore.Length, originalLiteralPunctuationIndex);
             replacement = string.Equals(
                 manualCore,
                 candidate.Text,
@@ -1025,9 +1036,17 @@ public sealed partial class GlobalInputController : IDisposable
             }
 
             _wordBuffer.ApplyCorrection(candidate, replacement);
-            _analysisTokenBuffer.Reset();
-            foreach (var letter in _wordBuffer.CurrentWord)
-                _analysisTokenBuffer.Append(letter);
+            if (candidate.TrailingCharacter is null or ' ')
+            {
+                _analysisTokenBuffer.RestoreWord(
+                    replacement,
+                    replacementLiteralPunctuationIndex,
+                    afterSpace: candidate.TrailingCharacter == ' ');
+            }
+            else
+            {
+                _analysisTokenBuffer.Reset();
+            }
             if (recordManualLearning)
             {
                 RecordManualCorrectionLearning(
@@ -1040,7 +1059,8 @@ public sealed partial class GlobalInputController : IDisposable
                 candidate,
                 replacement,
                 targetLanguage,
-                sourceKeyboardLanguage);
+                sourceKeyboardLanguage,
+                originalLiteralPunctuationIndex);
             InvalidateUndo("ManualCorrection");
             LastCorrectionChanged?.Invoke(
                 $"{candidate.Text} → {replacement}");
@@ -1307,13 +1327,14 @@ public sealed partial class GlobalInputController : IDisposable
         bool allowAutomaticCorrection,
         bool preserveSoftLineBreak = false)
     {
-        var token = _analysisTokenBuffer.Complete();
+        var token = _analysisTokenBuffer.Complete(out var literalPunctuationIndex);
         if (token is null)
         {
             _shortPhraseBuffer.Reset();
             return;
         }
 
+        var hasLiteralPunctuation = literalPunctuationIndex >= 0;
         var settings = _settingsStore.Current;
         var preferredLanguage = _recognitionContext.PreferredLanguage;
         var analysisStartedAt = _diagnosticLog.RecognitionJournal.Enabled
@@ -1321,13 +1342,14 @@ public sealed partial class GlobalInputController : IDisposable
         var baseDecision = _decisionEngine.Evaluate(
             token,
             settings.UserPolicy,
-            preferredLanguage);
+            preferredLanguage,
+            hasLiteralPunctuation);
         var shortPhrasePrefix = settings.EnableShortPhraseCorrection
             ? _shortPhraseBuffer.CompleteToken(
                 token,
                 trailingCharacter,
-                suppressPhrase: baseDecision.Classification.Kind ==
-                    TokenKind.UserExcludedWord)
+                suppressPhrase: hasLiteralPunctuation ||
+                    baseDecision.Classification.Kind == TokenKind.UserExcludedWord)
             : null;
         if (!settings.EnableShortPhraseCorrection)
         {
@@ -1336,7 +1358,8 @@ public sealed partial class GlobalInputController : IDisposable
 
         string? processName = null;
         var decision = baseDecision;
-        if (_learnedCorrectionResolver.HasCandidate(baseDecision))
+        if ((!hasLiteralPunctuation || baseDecision.Original.All(char.IsLetter)) &&
+            _learnedCorrectionResolver.HasCandidate(baseDecision))
         {
             processName = GetProcessName(
                 keyboardEvent.ForegroundProcessId);
@@ -1464,7 +1487,8 @@ public sealed partial class GlobalInputController : IDisposable
             decision,
             keyboardEvent,
             inputEvent,
-            phraseCorrection);
+            phraseCorrection,
+            literalPunctuationIndex);
     }
 
     private async Task ApplyAutomaticCorrectionAsync(
@@ -1473,7 +1497,8 @@ public sealed partial class GlobalInputController : IDisposable
         CorrectionDecision decision,
         KeyboardEvent keyboardEvent,
         InputStreamEvent? inputEvent,
-        ShortPhraseCorrection? phraseCorrection)
+        ShortPhraseCorrection? phraseCorrection,
+        int literalPunctuationIndex)
     {
         if (!await CanInjectAsync(
                 keyboardEvent,
@@ -1495,6 +1520,8 @@ public sealed partial class GlobalInputController : IDisposable
             token,
             decision.Original,
             decision.Replacement);
+        var replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+            token, decision.Original, decision.Replacement.Length, literalPunctuationIndex);
         var originalCorrectionText =
             phraseCorrection?.OriginalText ?? token;
         var replacementCorrectionText =
@@ -1577,7 +1604,11 @@ public sealed partial class GlobalInputController : IDisposable
                 keyboardEvent.InputTargetWindow,
                 DateTimeOffset.Now,
                 IsUserRule: IsUserRule(decision),
-                IsPhraseCorrection: phraseCorrection is not null));
+                IsPhraseCorrection: phraseCorrection is not null)
+            {
+                OriginalLiteralPunctuationIndex = literalPunctuationIndex,
+                ReplacementLiteralPunctuationIndex = replacementLiteralPunctuationIndex
+            });
 
             var originalCandidate = new CorrectionCandidate(
                 token,
@@ -1585,11 +1616,13 @@ public sealed partial class GlobalInputController : IDisposable
             _wordBuffer.ApplyCorrection(
                 originalCandidate,
                 replacementToken);
-            _analysisTokenBuffer.Reset();
+            _analysisTokenBuffer.RestoreWord(replacementToken, replacementLiteralPunctuationIndex,
+                afterSpace: true);
             _shortPhraseBuffer.Reset();
             RememberManualCorrectionCycle(
                 originalCandidate,
-                replacementToken);
+                replacementToken,
+                alternateLiteralPunctuationIndex: literalPunctuationIndex);
 
             _diagnosticLog.Info("AutomaticCorrectionCompleted", new
             {
@@ -1917,9 +1950,12 @@ public sealed partial class GlobalInputController : IDisposable
                 _wordBuffer.ApplyCorrection(
                     replacementCandidate,
                     correction.OriginalToken);
+                _analysisTokenBuffer.RestoreWord(correction.OriginalToken,
+                    correction.OriginalLiteralPunctuationIndex, afterSpace: true);
                 RememberManualCorrectionCycle(
                     replacementCandidate,
-                    correction.OriginalToken);
+                    correction.OriginalToken,
+                    alternateLiteralPunctuationIndex: correction.ReplacementLiteralPunctuationIndex);
             }
 
             _diagnosticLog.Info("AutomaticCorrectionUndoCompleted", new
@@ -2445,7 +2481,8 @@ public sealed partial class GlobalInputController : IDisposable
         CorrectionCandidate previousCandidate,
         string replacement,
         KeyboardLanguage replacementLayout = KeyboardLanguage.Unknown,
-        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown)
+        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown,
+        int alternateLiteralPunctuationIndex = -1)
     {
         _manualCorrectionCycle = _inputContextTracker.Current is
         { } focusIdentity
@@ -2454,7 +2491,8 @@ public sealed partial class GlobalInputController : IDisposable
                 previousCandidate,
                 replacement,
                 replacementLayout,
-                originalLayout)
+                originalLayout,
+                alternateLiteralPunctuationIndex)
             : null;
     }
 

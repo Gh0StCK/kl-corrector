@@ -83,5 +83,7 @@ internal static class TokenClassifierTests
         Console.WriteLine($"      Classifier: {count} tokens, " +
             $"{allocated / (double)count:F1} B/token, " +
             $"{elapsed.TotalMicroseconds / count:F2} µs/token.");
+        if (allocated >= count * 220L)
+            throw new InvalidOperationException("Token classification allocated 220 B/token or more.");
     }
 }

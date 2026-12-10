@@ -184,6 +184,85 @@ internal static class InputScenarioMatrix
             "Windows returned no loaded keyboard layouts");
     }
 
+    public static void ValidateNumpadPunctuationRecognition()
+    {
+        foreach (var (prefix, finalKey, shift, backspace, expected) in
+                 new (string, uint, bool, bool, string?)[]
+                 {
+                     ("k.,k", 0xBE, false, false, "люблю"),
+                     ("K><K", 0xBE, true, false, "ЛЮБЛЮ"),
+                     ("k.,k", 0x6E, false, false, null),
+                     ("k.", 0x6E, false, false, null),
+                     ("ghbdtn", 0x6E, false, false, "привет."),
+                     ("k.,k", 0x6E, false, true, "люблю")
+                 })
+        {
+            using var fixture = new ControllerFixture(call => SafeResult("numpad-field", call));
+            var decisions = new List<CorrectionDecision>();
+            fixture.Controller.AnalysisCompleted += decisions.Add;
+
+            foreach (var character in prefix)
+            {
+                var (key, shifted) = KeyFor(character);
+                fixture.Send(key, shift: shifted);
+            }
+            fixture.Send(finalKey, shift: shift);
+            if (backspace)
+            {
+                fixture.Send(0x08);
+                fixture.Send(0xBE);
+            }
+            var token = prefix + (shift ? '>' : '.');
+            fixture.Send(0x20);
+
+            var decision = decisions.Single();
+            var actual = decision.ShouldCorrect
+                ? LanguageSwitcher.Core.Correction.CorrectionTextComposer.ReplaceCore(
+                    token, decision.Original, decision.Replacement)
+                : null;
+            Require(actual == expected,
+                $"'{token}' with final key 0x{finalKey:X}: expected '{expected}', got '{actual}'");
+
+            foreach (var key in KeysFor("k.,k.")) fixture.Send(key);
+            fixture.Send(0x20);
+            Require(decisions.Count == 2 && decisions[1].ShouldCorrect &&
+                    decisions[1].Replacement == "люблю",
+                "the previous keypad symbol changed the interpretation of the next word");
+        }
+
+        using var reopened = new ControllerFixture(call => SafeResult("numpad-field", call));
+        var reopenedDecisions = new List<CorrectionDecision>();
+        reopened.Controller.AnalysisCompleted += reopenedDecisions.Add;
+        foreach (var key in KeysFor("k.,k")) reopened.Send(key);
+        reopened.Send(0x6E);
+        reopened.Send(0x20);
+        reopened.Send(0x08);
+        reopened.Send(0x20);
+        Require(reopenedDecisions.Count == 2 && reopenedDecisions.All(decision => !decision.ShouldCorrect),
+            "removing the trailing space lost the keypad origin of the decimal key");
+
+        foreach (var exclude in new[] { false, true })
+        {
+            using var rules = new ControllerFixture(
+                call => SafeResult("numpad-field", call),
+                configureSettings: settings =>
+                {
+                    settings.UserRules.Add(new UserCorrectionRule("k.,k.", "test rule"));
+                    if (exclude) settings.ExcludedWords.Add("k.,k.");
+                });
+            var ruleDecisions = new List<CorrectionDecision>();
+            rules.Controller.AnalysisCompleted += ruleDecisions.Add;
+            foreach (var key in KeysFor("k.,k")) rules.Send(key);
+            rules.Send(0x6E);
+            rules.Send(0x20);
+            var decision = ruleDecisions.Single();
+            Require(exclude
+                    ? !decision.ShouldCorrect && decision.Classification.Kind == TokenKind.UserExcludedWord
+                    : decision.ShouldCorrect && decision.Replacement == "test rule",
+                "the keypad guard overrode an explicit exclusion or replacement");
+        }
+    }
+
     public static void ValidatePolishAndNumpadBuffer()
     {
         using (var polishFixture = new ControllerFixture(

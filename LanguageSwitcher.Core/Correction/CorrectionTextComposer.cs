@@ -2,6 +2,30 @@ namespace LanguageSwitcher.Core.Correction;
 
 public static class CorrectionTextComposer
 {
+    public static int PreservePunctuationIndex(
+        string token, string originalCore, int replacementLength, int punctuationIndex)
+    {
+        if ((uint)punctuationIndex >= (uint)token.Length)
+        {
+            return -1;
+        }
+
+        var coreStart = token.IndexOf(originalCore, StringComparison.Ordinal);
+        if (coreStart < 0)
+        {
+            return -1;
+        }
+
+        if (punctuationIndex < coreStart)
+        {
+            return punctuationIndex;
+        }
+
+        return punctuationIndex >= coreStart + originalCore.Length
+            ? punctuationIndex - originalCore.Length + replacementLength
+            : -1;
+    }
+
     /// <summary>
     /// Заменяет распознанное ядро токена, сохраняя окружающую пунктуацию.
     /// </summary>

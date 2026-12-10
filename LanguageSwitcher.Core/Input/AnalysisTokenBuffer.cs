@@ -9,15 +9,25 @@ namespace LanguageSwitcher.Core.Input;
 public sealed class AnalysisTokenBuffer
 {
     private readonly StringBuilder _currentToken = new();
+    private int _firstLiteralPunctuation = -1;
+    private int _completedLiteralPunctuation = -1;
+    private int _completedLength;
 
     public string CurrentToken => _currentToken.ToString();
 
     public bool HasContent => _currentToken.Length > 0;
 
-    public void Append(char character)
+    public void Append(char character) => Append(character, literalPunctuation: false);
+
+    public void Append(char character, bool literalPunctuation)
     {
         if (!char.IsWhiteSpace(character))
         {
+            _completedLiteralPunctuation = -1;
+            if (literalPunctuation && _firstLiteralPunctuation < 0)
+            {
+                _firstLiteralPunctuation = _currentToken.Length;
+            }
             _currentToken.Append(character);
         }
     }
@@ -27,11 +37,21 @@ public sealed class AnalysisTokenBuffer
         if (_currentToken.Length > 0)
         {
             _currentToken.Length--;
+            if (_firstLiteralPunctuation >= _currentToken.Length)
+            {
+                _firstLiteralPunctuation = -1;
+            }
         }
     }
 
-    public string? Complete()
+    public string? Complete() => Complete(out _);
+
+    public string? Complete(out int literalPunctuationIndex)
     {
+        literalPunctuationIndex = _firstLiteralPunctuation;
+        _completedLiteralPunctuation = _firstLiteralPunctuation;
+        _completedLength = _currentToken.Length;
+        _firstLiteralPunctuation = -1;
         if (_currentToken.Length == 0)
         {
             return null;
@@ -42,5 +62,43 @@ public sealed class AnalysisTokenBuffer
         return token;
     }
 
-    public void Reset() => _currentToken.Clear();
+    public void ReopenAfterSpace(string word)
+    {
+        RestoreWord(word, GetLiteralPunctuationIndex(word.Length, afterSpace: true), afterSpace: false);
+    }
+
+    public int GetLiteralPunctuationIndex(int wordLength, bool afterSpace)
+    {
+        var index = afterSpace ? _completedLiteralPunctuation : _firstLiteralPunctuation;
+        var length = afterSpace ? _completedLength : _currentToken.Length;
+        // The manual word buffer can keep only a suffix of the analysis token.
+        // If they differ, retain the guard without asserting a precise position.
+        return index < 0 || length == wordLength ? index : 0;
+    }
+
+    public void RestoreWord(string word, int literalPunctuationIndex, bool afterSpace)
+    {
+        Reset();
+        var index = (uint)literalPunctuationIndex < (uint)word.Length
+            ? literalPunctuationIndex : -1;
+        if (afterSpace)
+        {
+            _completedLength = word.Length;
+            _completedLiteralPunctuation = index;
+        }
+        else
+        {
+            for (var offset = 0; offset < word.Length; offset++)
+            {
+                Append(word[offset], literalPunctuation: offset == index);
+            }
+        }
+    }
+
+    public void Reset()
+    {
+        _currentToken.Clear();
+        _firstLiteralPunctuation = -1;
+        _completedLiteralPunctuation = -1;
+    }
 }
