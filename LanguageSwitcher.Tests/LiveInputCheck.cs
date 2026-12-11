@@ -226,6 +226,20 @@ internal static class LiveInputCheck
                 new Scenario("Fast continuation after conversational word", "00000409", "kflyj ghbdtn ", "ладно привет ", 5, DelayAfterSpaceMilliseconds: 2),
                 new Scenario("Fast continuation after verb", "00000409", "pyftim ghbdtn ", "знаешь привет ", 5, DelayAfterSpaceMilliseconds: 2),
                 new Scenario("Fast continuation after imperative", "00000409", "yfgbib ghbdtn ", "напиши привет ", 5, DelayAfterSpaceMilliseconds: 2),
+                new Scenario("Polish overlapping Space keeps both words", "00000415", "e;t dct ", "уже все ", 32,
+                    OverlapSpaceWithNextKey: true),
+                new Scenario("Polish overlapping Space skips expired handoff", "00000415", "e;t d", "e;t d", 32,
+                    OverlapSpaceWithNextKey: true, AnalysisDelayMilliseconds: 70),
+                new Scenario("Polish overlapping Space respects a late Shift", "00000415", "e;t D", "e;t D", 32,
+                    OverlapSpaceWithNextKey: true),
+#if EXPERIMENTAL_DIRECT_INPUT
+                new Scenario("Polish overlapping Space never writes into another field", "00000415", "e;t d", "e;t ", 32,
+                    OverlapSpaceWithNextKey: true, ChangeFieldBeforeDispatch: true),
+                new Scenario("Polish overlapping Space drops a key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
+                    OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true),
+                new Scenario("Polish overlapping Space drops an expired key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
+                    OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true, AnalysisDelayMilliseconds: 70),
+#endif
                 new Scenario("Correct English and collision words stay unchanged", "00000409", "apple hello here ", "apple hello here ", 35),
                 new Scenario("Correct Russian collision word stays unchanged", "00000419", "here ", "руку ", 35),
                 new Scenario("Automatic whole English word", "00000419", "amazing ", "amazing ", 35),
@@ -375,11 +389,22 @@ internal static class LiveInputCheck
                         : null;
                 dispatcher.Invoke(() =>
                 {
-                    controller = scenario.ChangeVirtualFocusAfterFirstCharacter
-                        ? new GlobalInputController(log, settings, tracker, new FirstCharacterFocusChurnGuard())
-                        : new GlobalInputController(log, settings, tracker);
+                    if (scenario.ChangeVirtualFieldBeforeDispatch)
+                    {
+                        var guard = new SwitchableVirtualFocusGuard();
+                        controller = new GlobalInputController(log, settings, tracker, guard);
+                        controller.AnalysisCompleted += _ => guard.SwitchField();
+                    }
+                    else
+                    {
+                        controller = scenario.ChangeVirtualFocusAfterFirstCharacter
+                            ? new GlobalInputController(log, settings, tracker, new FirstCharacterFocusChurnGuard())
+                            : new GlobalInputController(log, settings, tracker);
+                    }
                     if (scenario.ChangeFieldBeforeDispatch)
                         controller.AnalysisCompleted += _ => Request("ChangeField").GetAwaiter().GetResult();
+                    if (scenario.AnalysisDelayMilliseconds > 0)
+                        controller.AnalysisCompleted += _ => Thread.Sleep(scenario.AnalysisDelayMilliseconds);
                     if (clipboardPublished is not null)
                     {
 #if EXPERIMENTAL_DIRECT_INPUT
@@ -409,8 +434,9 @@ internal static class LiveInputCheck
                         : Task.CompletedTask;
                     var repeatedBoundarySent = false;
                     var layoutSwitchedAfterChurn = false;
-                    foreach (var character in scenario.Keys)
+                    for (var index = 0; index < scenario.Keys.Length; index++)
                     {
+                        var character = scenario.Keys[index];
                         if (character == '~') { await Task.Delay(700); continue; }
                         if (GetForegroundWindow().ToInt64() != initial.Window)
                             throw new InvalidOperationException("Focus left the test editor; input stopped.");
@@ -418,6 +444,7 @@ internal static class LiveInputCheck
                         {
                             ' ' => (byte)0x20,
                             '[' => (byte)0xDB,
+                            ';' => (byte)0xBA,
                             '\b' => (byte)0x08,
                             '\r' => (byte)0x0D,
                             '\t' => (byte)0x09,
@@ -426,6 +453,40 @@ internal static class LiveInputCheck
                             '\u0015' => (byte)0x0D,
                             _ => (byte)char.ToUpperInvariant(character)
                         };
+                        if (scenario.OverlapSpaceWithNextKey && character == ' ' && index + 1 < scenario.Keys.Length)
+                        {
+                            var nextCharacter = scenario.Keys[++index];
+                            var next = (byte)char.ToUpperInvariant(nextCharacter);
+                            var shifted = char.IsUpper(nextCharacter) != scenario.CapsLock;
+                            SendKey(key, up: false);
+                            var releasedSpace = false;
+                            var pressedNext = false;
+                            var pressedShift = false;
+                            try
+                            {
+                                await Task.Delay(24);
+                                if (GetForegroundWindow().ToInt64() != initial.Window)
+                                    throw new InvalidOperationException("Focus left the test editor; input stopped.");
+                                if (shifted)
+                                {
+                                    SendKey(0x10, up: false);
+                                    pressedShift = true;
+                                }
+                                SendKey(next, up: false);
+                                pressedNext = true;
+                                SendKey(key, up: true);
+                                releasedSpace = true;
+                            }
+                            finally
+                            {
+                                // Release keys if the focused test window disappears mid-case.
+                                if (!releasedSpace) SendKey(key, up: true);
+                                if (pressedNext) SendKey(next, up: true);
+                                if (pressedShift) SendKey(0x10, up: true);
+                            }
+                            await Task.Delay(scenario.Delay);
+                            continue;
+                        }
                         if (character == ' ' && scenario.LockBeforeBoundaryMilliseconds > 0)
                             clipboardLock = HoldClipboardAsync(null, 0, scenario.LockBeforeBoundaryMilliseconds);
                         var shift = (char.IsLetter(character) && (char.IsUpper(character) != scenario.CapsLock)) ||
@@ -750,7 +811,29 @@ internal static class LiveInputCheck
         string? Seed = null, bool SelectAll = false, string? ExpectedSelection = null,
         bool CapsLock = false, bool ChangeFieldBeforeDispatch = false,
         int BoundaryDownCount = 1,
-        bool ChangeVirtualFocusAfterFirstCharacter = false);
+        bool ChangeVirtualFocusAfterFirstCharacter = false, bool OverlapSpaceWithNextKey = false,
+        int AnalysisDelayMilliseconds = 0, bool ChangeVirtualFieldBeforeDispatch = false);
+
+    private static void SendKey(byte key, bool up) =>
+        KeybdEvent(key, (byte)MapVirtualKey(key, 0), up ? 2u : 0u, 0x4C535445);
+
+    private sealed class SwitchableVirtualFocusGuard : IInputPrivacyGuard
+    {
+        private readonly WindowsInputPrivacyGuard _inner = new();
+        private volatile bool _switched;
+
+        public void SwitchField() => _switched = true;
+
+        public async ValueTask<InputPrivacyResult> CheckAsync(KeyboardEvent keyboardEvent, CancellationToken cancellationToken)
+        {
+            var result = await _inner.CheckAsync(keyboardEvent, cancellationToken);
+            return _switched && result.FocusIdentity is { } identity
+                ? result with { FocusIdentity = identity with { FocusId = identity.FocusId + ":alternative" } }
+                : result;
+        }
+
+        public void Dispose() => _inner.Dispose();
+    }
 
     // Keep real native focus/privacy; only model recreation of the virtual field ID.
     private sealed class FirstCharacterFocusChurnGuard : IInputPrivacyGuard

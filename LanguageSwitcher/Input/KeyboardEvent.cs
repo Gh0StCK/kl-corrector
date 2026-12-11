@@ -14,4 +14,11 @@ public sealed record KeyboardEvent(
     uint ForegroundProcessId,
     HotkeyCommand HotkeyCommand,
     long BoundaryDecisionGateId = 0,
-    bool IsRepeatedBoundary = false);
+    bool IsRepeatedBoundary = false)
+{
+    internal bool IsSpaceRollover { get; init; }
+
+#if SPACE_TRACE
+    internal long SpaceTraceSequence { get; init; }
+#endif
+}

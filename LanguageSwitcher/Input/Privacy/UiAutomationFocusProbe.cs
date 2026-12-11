@@ -11,6 +11,7 @@ internal sealed class UiAutomationFocusProbe : IDisposable
 
     private readonly BlockingCollection<ProbeRequest> _requests = new(1);
     private readonly Thread _worker;
+    private RuntimeFallback? _previousFallback;
     private bool _disposed;
 
     public UiAutomationFocusProbe()
@@ -110,8 +111,12 @@ internal sealed class UiAutomationFocusProbe : IDisposable
         }
     }
 
-    private static InputPrivacyResult Probe(KeyboardEvent keyboardEvent)
+    private InputPrivacyResult Probe(KeyboardEvent keyboardEvent)
     {
+        // AutomationElement stays on this worker. Only the exact prior safe
+        // observation may be revalidated; a failed check must not leave it cached.
+        var previous = _previousFallback;
+        _previousFallback = null;
         if (GetForegroundWindow() != keyboardEvent.ForegroundWindow)
         {
             return InputPrivacyResult.Unknown(
@@ -146,17 +151,12 @@ internal sealed class UiAutomationFocusProbe : IDisposable
         var nativeWindowHandle = element.Current.NativeWindowHandle;
         var automationId = element.Current.AutomationId;
 
-        if (GetForegroundWindow() != keyboardEvent.ForegroundWindow)
-        {
-            return InputPrivacyResult.Unknown(
-                "ForegroundChangedAfterUiAutomation");
-        }
-
         var focusId = UiAutomationFocusIdentity.Create(
             nativeWindowHandle,
             controlTypeId,
             automationId,
-            runtimeId);
+            runtimeId,
+            out var runtimeKey);
         if (focusId is null)
         {
             return InputPrivacyResult.Unknown(
@@ -169,16 +169,68 @@ internal sealed class UiAutomationFocusProbe : IDisposable
             keyboardEvent.ForegroundProcessId,
             focusId);
 
-        return isPassword
-            ? new InputPrivacyResult(
+        InputFocusIdentity? continuedFrom = null;
+        if (!isPassword && previous is not null && !string.IsNullOrWhiteSpace(automationId))
+        {
+            continuedFrom = ConfirmPromotion(
+                keyboardEvent, previous.Identity, previous.RuntimeKey, runtimeKey,
+                automationId.Trim(), id => StillFocusedWithId(previous.Element, id));
+        }
+
+        if (GetForegroundWindow() != keyboardEvent.ForegroundWindow)
+        {
+            return InputPrivacyResult.Unknown(
+                "ForegroundChangedAfterUiAutomation");
+        }
+
+        if (isPassword)
+        {
+            return new InputPrivacyResult(
                 InputPrivacyState.Password,
                 identity,
-                "UiAutomationIsPassword")
-            : new InputPrivacyResult(
-                InputPrivacyState.Safe,
-                identity,
-                "UiAutomationSafe");
+                "UiAutomationIsPassword");
+        }
+
+        if (runtimeKey is not null && string.IsNullOrWhiteSpace(automationId))
+            _previousFallback = new RuntimeFallback(identity, runtimeKey, element);
+
+        return new InputPrivacyResult(InputPrivacyState.Safe, identity, "UiAutomationSafe")
+        {
+            ContinuedFromUiAutomationFocus = continuedFrom
+        };
     }
+
+    internal static InputFocusIdentity? ConfirmPromotion(
+        KeyboardEvent keyboardEvent,
+        InputFocusIdentity previous,
+        string? previousRuntimeKey,
+        string? currentRuntimeKey,
+        string automationId,
+        Func<string, bool> revalidatePreviousElement)
+    {
+        if (currentRuntimeKey is null ||
+            !string.Equals(previousRuntimeKey, currentRuntimeKey, StringComparison.Ordinal) ||
+            !InputContextTracker.MatchesNativeContext(keyboardEvent, previous))
+            return null;
+
+        // Runtime IDs can be reused. Ask the previous element itself whether
+        // it still owns focus and now reports the new AutomationId.
+        try { return revalidatePreviousElement(automationId) ? previous : null; }
+        catch (Exception exception) when (exception is ElementNotAvailableException or
+            InvalidOperationException or COMException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static bool StillFocusedWithId(AutomationElement element, string automationId) =>
+        element.GetCurrentPropertyValue(AutomationElement.HasKeyboardFocusProperty, true) is true &&
+        element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) is false &&
+        string.Equals(element.Current.AutomationId?.Trim(), automationId, StringComparison.Ordinal) &&
+        element.GetCurrentPropertyValue(AutomationElement.HasKeyboardFocusProperty, true) is true;
+
+    private sealed record RuntimeFallback(
+        InputFocusIdentity Identity, string RuntimeKey, AutomationElement Element);
 
     internal static bool IsDefinitelyNotEditableControlType(
         int controlTypeId) =>

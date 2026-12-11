@@ -6,8 +6,10 @@
       Re-enable NuGetAudit when the first external package is introduced.
     -->
     <NuGetAudit>false</NuGetAudit>
+    <EnableBetaDiagnostics Condition="'$(EnableSpaceTrace)' == 'true' and '$(EnableBetaDiagnostics)' == ''">false</EnableBetaDiagnostics>
     <EnableBetaDiagnostics Condition="'$(EnableBetaDiagnostics)' == ''">true</EnableBetaDiagnostics>
     <DefineConstants Condition="'$(EnableBetaDiagnostics)' == 'true'">$(DefineConstants);BETA_DIAGNOSTICS</DefineConstants>
+    <DefineConstants Condition="'$(EnableSpaceTrace)' == 'true'">$(DefineConstants);SPACE_TRACE</DefineConstants>
     <EnableDirectKeyboardInjection Condition="'$(EnableDirectKeyboardInjection)' == ''">true</EnableDirectKeyboardInjection>
   </PropertyGroup>
   <PropertyGroup Condition="'$(EnableDirectKeyboardInjection)' == 'true'">
@@ -18,4 +20,8 @@
     <UseArtifactsOutput>true</UseArtifactsOutput>
     <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory).tmp\clipboard-input</ArtifactsPath>
   </PropertyGroup>
+  <Target Name="ValidateSpaceTracePrivacy" BeforeTargets="CoreCompile"
+          Condition="'$(EnableSpaceTrace)' == 'true' and '$(EnableBetaDiagnostics)' == 'true'">
+    <Error Text="The space-boundary trace cannot be built with the beta text journal." />
+  </Target>
 </Project>

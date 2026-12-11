@@ -5,6 +5,7 @@ namespace LanguageSwitcher.Input;
 internal enum InputContextObservation
 {
     Same,
+    Promoted,
     Changed,
     Invalid
 }
@@ -15,24 +16,32 @@ internal sealed class InputContextTracker
 
     public InputContextObservation Observe(
         KeyboardEvent keyboardEvent,
-        InputFocusIdentity focusIdentity)
+        InputFocusIdentity focusIdentity,
+        InputFocusIdentity? continuedFrom = null)
     {
         ArgumentNullException.ThrowIfNull(keyboardEvent);
         ArgumentNullException.ThrowIfNull(focusIdentity);
 
         if (!MatchesNativeContext(keyboardEvent, focusIdentity))
         {
-            Current = null;
+            Reset();
             return InputContextObservation.Invalid;
         }
 
-        if (Current == focusIdentity)
-        {
-            return InputContextObservation.Same;
-        }
+        var observation = Current == focusIdentity
+            ? InputContextObservation.Same
+            : InputContextObservation.Changed;
+        // A newly available AutomationId may identify the same element. Only
+        // promote from the fallback, never bridge two distinct AutomationIds.
+        if (observation == InputContextObservation.Changed && Current is { } previous &&
+            ReferenceEquals(continuedFrom, previous) &&
+            MatchesNativeContext(keyboardEvent, previous) &&
+            previous.FocusId.StartsWith("uia:runtime:", StringComparison.Ordinal) &&
+            focusIdentity.FocusId.StartsWith("uia:auto:", StringComparison.Ordinal))
+            observation = InputContextObservation.Promoted;
 
         Current = focusIdentity;
-        return InputContextObservation.Changed;
+        return observation;
     }
 
     public void Reset() => Current = null;

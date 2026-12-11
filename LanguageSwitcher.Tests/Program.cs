@@ -2811,6 +2811,9 @@ var tests = new (string Name, Action Run)[]
     ("Diagnostic word journal exposes bounded queue overflow", RecognitionJournalTests.ExposesQueueOverflow),
     ("Diagnostic word journal window makes consent visible", RecognitionJournalTests.WindowMakesConsentVisible),
     ("Diagnostic word journal input traces skips and respects field privacy", InputScenarioMatrix.ValidateRecognitionJournalInput),
+#if SPACE_TRACE
+    ("Diagnostic space trace follows recognition without recording text", InputScenarioMatrix.ValidateSpaceBoundaryTrace),
+#endif
 #if BETA_DIAGNOSTICS
     ("Diagnostic log close failure leaves durable evidence", DiagnosticLogTests.CloseFailureLeavesDurableEvidence),
     ("Diagnostic log initialization failure is visible", DiagnosticLogTests.InitializationFailureIsVisible),
@@ -7295,6 +7298,8 @@ var tests = new (string Name, Action Run)[]
     ("Input controller keeps whole tokens across focus refresh", () =>
         InputScenarioMatrix.ValidateCompleteTokensAcrossFocusRefresh()),
     ("Input controller rejects word suffixes after focus identity churn", InputScenarioMatrix.ValidateFocusChurnCannotAnalyzeWordSuffix),
+    ("Input controller keeps a word when focus identity gains AutomationId", InputScenarioMatrix.ValidateFocusIdentityPromotionKeepsWord),
+    ("Input controller resets a word when focus identity promotion is unproven", InputScenarioMatrix.ValidateUnprovenFocusIdentityPromotionResetsWord),
     ("Input controller diagnoses continuity loss without recording field identity", InputScenarioMatrix.ValidateFocusContinuityDiagnostics),
     ("Input controller resumes after focus churn on a reliable boundary", InputScenarioMatrix.ValidateFocusChurnAtBoundaryRecovers),
     ("Input controller excludes user-protected short phrase prefixes", () =>

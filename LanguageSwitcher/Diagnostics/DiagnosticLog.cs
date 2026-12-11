@@ -4,6 +4,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using LanguageSwitcher.Core.Recognition;
+using LanguageSwitcher.Core.Rules;
+using LanguageSwitcher.Input;
+
+#if SPACE_TRACE && BETA_DIAGNOSTICS
+#error Space-boundary diagnostics must not be built with the beta text journal.
+#endif
 
 namespace LanguageSwitcher.Diagnostics;
 
@@ -32,6 +39,11 @@ public sealed class DiagnosticLog : IDisposable
     private long _pendingBufferedRecords;
     private string? _pendingWriteFailureType;
     private bool _disposed;
+#if SPACE_TRACE
+    private long _spaceTraceSequence;
+    private readonly SpaceTraceStage[] _spaceStages = Enum.GetValues<SpaceTraceStage>();
+    private readonly int[] _earlySpaceCounts = new int[Enum.GetValues<SpaceTraceStage>().Length];
+#endif
 
     public DiagnosticLog(string? logDirectory = null)
     {
@@ -46,12 +58,14 @@ public sealed class DiagnosticLog : IDisposable
                     "LanguageSwitcher", "recognition-options.json")
                 : Path.Combine(LogDirectory, "recognition-options.json"));
 
+#if !SPACE_TRACE
         if (!BetaDiagnostics.Enabled) return;
+#endif
 
         try
         {
-            Directory.CreateDirectory(LogDirectory);
-            IsAvailable = true;
+            if (BetaDiagnostics.Enabled) Directory.CreateDirectory(LogDirectory);
+            IsAvailable = BetaDiagnostics.Enabled;
             _writerTask = Task.Run(WriteEntriesAsync);
         }
         catch (Exception exception)
@@ -110,6 +124,57 @@ public sealed class DiagnosticLog : IDisposable
         });
     }
 
+    [Conditional("SPACE_TRACE")]
+    internal void TraceSpace(KeyboardEvent keyboardEvent,
+        SpaceTraceStage stage, int? tokenLength = null, RecognitionAction? action = null,
+        TokenKind? classification = null, bool? packetAccepted = null,
+        string? transactionPath = null, string? failureStage = null)
+    {
+#if SPACE_TRACE
+        if (keyboardEvent.SpaceTraceSequence == 0 || _writerTask is null || _disposed) return;
+
+        // The serialized shape is an allowlist, not the keyboard event or decision.
+        Enqueue("Information", "SpaceBoundary", new
+        {
+            Sequence = keyboardEvent.SpaceTraceSequence,
+            Stage = stage.ToString(),
+            HasBoundaryGate = keyboardEvent.BoundaryDecisionGateId != 0,
+            TokenLength = tokenLength,
+            Action = action?.ToString(),
+            Classification = classification?.ToString(),
+            PacketAccepted = packetAccepted,
+            TransactionPath = transactionPath switch
+            {
+                "ContinuedBoundaryGate" or "Fresh" or "FreshAfterExpiredBoundaryGate" or
+                "Busy" or "BoundaryPredicateRejected" or "StrictPredicateRejected" or
+                "FailedBeforeDispatch" or "DirectWithoutHook" or "DirectStrictPredicateRejected" => transactionPath,
+                _ => null
+            },
+            FailureStage = failureStage == "Injection" ? failureStage : null
+        });
+#endif
+    }
+
+#if SPACE_TRACE
+    internal KeyboardEvent StartVerifiedSpaceTrace(KeyboardEvent keyboardEvent)
+    {
+        if (keyboardEvent.VirtualKeyCode != 0x20 || _writerTask is null || _disposed) return keyboardEvent;
+        var traced = keyboardEvent with { SpaceTraceSequence = Interlocked.Increment(ref _spaceTraceSequence) };
+        TraceSpace(traced, SpaceTraceStage.Received);
+        TraceSpace(traced, SpaceTraceStage.Processing);
+        return traced;
+    }
+#endif
+
+    [Conditional("SPACE_TRACE")]
+    internal void CountUnverifiedSpace(KeyboardEvent? keyboardEvent, SpaceTraceStage stage)
+    {
+#if SPACE_TRACE
+        if (keyboardEvent?.VirtualKeyCode == 0x20 && _writerTask is not null && !_disposed)
+            Interlocked.Increment(ref _earlySpaceCounts[(int)stage]);
+#endif
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -117,6 +182,15 @@ public sealed class DiagnosticLog : IDisposable
             return;
         }
 
+#if SPACE_TRACE
+        var earlyCounts = new Dictionary<string, int>();
+        foreach (var stage in _spaceStages)
+        {
+            var count = Volatile.Read(ref _earlySpaceCounts[(int)stage]);
+            if (count != 0) earlyCounts[stage.ToString()] = count;
+        }
+        if (earlyCounts.Count > 0) Enqueue("Information", "UnverifiedSpaceSummary", new { Counts = earlyCounts });
+#endif
         _disposed = true;
         _entries.Writer.TryComplete();
         RecognitionJournal.Dispose();
@@ -159,6 +233,11 @@ public sealed class DiagnosticLog : IDisposable
             return;
         }
 
+        Enqueue(level, eventName, details);
+    }
+
+    private void Enqueue(string level, string eventName, object? details)
+    {
         if (!_entries.Writer.TryWrite(new LogEntry(
                 DateTimeOffset.Now,
                 level,
@@ -183,15 +262,22 @@ public sealed class DiagnosticLog : IDisposable
                 try
                 {
                     var json = JsonSerializer.Serialize(entry);
+#if SPACE_TRACE
+                    var path = Path.Combine(LogDirectory, $"space-boundaries-{entry.Timestamp:yyyy-MM-dd}.jsonl");
+#else
                     var path = Path.Combine(
                         LogDirectory,
                         IncludesUserText
                             ? $"language-switcher-development-{entry.Timestamp:yyyy-MM-dd}.jsonl"
                             : $"language-switcher-{entry.Timestamp:yyyy-MM-dd}.jsonl");
+#endif
 
                     if (!string.Equals(path, currentPath, StringComparison.Ordinal))
                     {
                         await CloseWriterAsync();
+#if SPACE_TRACE
+                        Directory.CreateDirectory(LogDirectory);
+#endif
 
                         writer = new StreamWriter(
                             path,
@@ -215,7 +301,9 @@ public sealed class DiagnosticLog : IDisposable
                                 BufferedRecordsAtRisk = _pendingBufferedRecords
                             })));
                     }
+#if !SPACE_TRACE
                     if (entriesSinceFlush >= FlushBatchSize || entry.Level is "Warning" or "Error" || _pendingWriteFailures > 0)
+#endif
                     {
                         await activeWriter.FlushAsync();
                         entriesSinceFlush = 0;
