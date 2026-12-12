@@ -117,8 +117,8 @@ public sealed partial class GlobalInputController : IDisposable
         _keyboardHook.ShouldStartBoundaryDecisionGate =
             ShouldStartBoundaryDecisionGate;
         _keyboardHook.CaptureSpaceRolloverReplayCheck = CaptureSpaceRolloverReplayCheck;
-        _keyboardHook.BoundaryDecisionGateExpired +=
-            OnBoundaryDecisionGateExpired;
+        _keyboardHook.BoundaryDecisionGateFinished +=
+            OnBoundaryDecisionGateFinished;
         _keyboardHook.ReadInputContextGeneration =
             () => Volatile.Read(ref _inputBoundaryGeneration);
         _keyboardHook.DeferredInputDiscarded += count =>
@@ -285,8 +285,8 @@ public sealed partial class GlobalInputController : IDisposable
         _keyboardHook.KeyPressed -= OnKeyPressed;
         _keyboardHook.ShouldStartBoundaryDecisionGate = null;
         _keyboardHook.CaptureSpaceRolloverReplayCheck = null;
-        _keyboardHook.BoundaryDecisionGateExpired -=
-            OnBoundaryDecisionGateExpired;
+        _keyboardHook.BoundaryDecisionGateFinished -=
+            OnBoundaryDecisionGateFinished;
         _pointerHook.PointerPressed -= OnPointerPressed;
         _inputInjector.ClipboardRestoreFailed -=
             OnClipboardRestoreFailed;
@@ -400,24 +400,20 @@ public sealed partial class GlobalInputController : IDisposable
         virtualKeyCode == 0x20 ||
         IsSoftLineBreak(virtualKeyCode, modifiers);
 
-    private Func<CancellationToken, ValueTask<bool>>? CaptureSpaceRolloverReplayCheck(KeyboardEvent keyboardEvent)
+    private SpaceRolloverReplayCheck? CaptureSpaceRolloverReplayCheck(KeyboardEvent keyboardEvent)
     {
         var expectedFocus = _automaticDecisionGateContext;
         if (!_acceptInput || !AutomaticCorrectionsEnabled || expectedFocus is null ||
+            !SpaceRolloverReplayCheck.CanHoldInput(expectedFocus) ||
             keyboardEvent.ForegroundProcessId == (uint)Environment.ProcessId ||
             !InputContextTracker.MatchesNativeContext(keyboardEvent, expectedFocus))
             return null;
 
-        return async cancellationToken =>
-        {
-            var actual = await _privacyGuard.CheckAsync(keyboardEvent, cancellationToken);
-            return actual.State == InputPrivacyState.Safe &&
-                (actual.FocusIdentity == expectedFocus ||
-                 ReferenceEquals(actual.ContinuedFromUiAutomationFocus, expectedFocus));
-        };
+        return new SpaceRolloverReplayCheck(expectedFocus,
+            cancellationToken => _privacyGuard.CheckAsync(keyboardEvent, cancellationToken));
     }
 
-    private void OnBoundaryDecisionGateExpired(Exception? failure)
+    private void OnBoundaryDecisionGateFinished(bool expired, Exception? failure)
     {
         if (failure is not null)
         {
@@ -427,6 +423,7 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
+        if (!expired) return;
         _diagnosticLog.Verbose("BoundaryDecisionGateExpired", new
         {
             TimeoutMilliseconds =
@@ -627,6 +624,13 @@ public sealed partial class GlobalInputController : IDisposable
                     $"0x{keyboardEvent.InputTargetWindow:X}"
             });
             return;
+        }
+
+        if (contextObservation == InputContextObservation.Promoted &&
+            keyboardEvent.IsSpaceRollover && previousFocusIdentity is not null)
+        {
+            _keyboardHook.UpdateSpaceRolloverAfterConfirmedPromotion(
+                keyboardEvent.BoundaryDecisionGateId, previousFocusIdentity, privacyResult.FocusIdentity!);
         }
 
         if (contextObservation == InputContextObservation.Promoted &&
@@ -1232,26 +1236,19 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
-        var direction =
-            _layoutMapper.DetectDirection(selection.Text);
-        if (direction == LayoutConversionDirection.None)
+        var replacement = _layoutMapper.ConvertSelection(selection.Text, out var direction);
+        var changed = !string.Equals(selection.Text, replacement, StringComparison.Ordinal);
+        if (changed || direction != LayoutConversionDirection.None)
         {
-            StatusChanged?.Invoke(
-                "В выделении нет русского или английского текста.");
-            return;
+            _diagnosticLog.RecognitionJournal.RecordReplacement(
+                "Selection", selection.Text, replacement, 0, selection.Evidence);
         }
 
-        var replacement =
-            _layoutMapper.ConvertLayout(selection.Text);
-        _diagnosticLog.RecognitionJournal.RecordReplacement(
-            "Selection", selection.Text, replacement, 0, selection.Evidence);
-        if (string.Equals(
-                selection.Text,
-                replacement,
-                StringComparison.Ordinal))
+        if (!changed)
         {
-            StatusChanged?.Invoke(
-                "Выделенный текст нельзя преобразовать.");
+            StatusChanged?.Invoke(direction == LayoutConversionDirection.None
+                ? "В выделении нет текста или числа, которое можно исправить."
+                : "Выделенный текст нельзя преобразовать.");
             return;
         }
 

@@ -87,12 +87,12 @@ internal static class LiveInputCheck
                             if (command.SelectAll) editor.SelectAll();
                             editor.PasteDelayMilliseconds =
                                 command.PasteDelayMilliseconds;
-                            LoadKeyboardLayout(command.Layout!, 1);
+                            if (command.Layout is { } layout) SelectTestLayout(layout);
                             form.Activate();
                             editor.Focus();
                         }
                         if (command.Operation == "ChangeField") alternate.Focus();
-                        if (command.Operation == "Layout") LoadKeyboardLayout(command.Layout!, 1);
+                        if (command.Operation == "Layout") SelectTestLayout(command.Layout!);
                         if (command.Operation == "SetClipboardFixture") LiveClipboardFixture.Publish(command.Layout!);
                         if (command.Operation == "VerifyClipboardFixture") LiveClipboardFixture.Verify(command.Layout!);
                         if (command.Operation == "SelectFixture")
@@ -574,7 +574,25 @@ internal static class LiveInputCheck
                 }
             }
 
-            foreach (var copyCase in new[] { "same", "change", "cancel", "image", "composite" })
+            foreach (var releaseCase in new[] { "same virtual field", "changed virtual field", "confirmed promotion" })
+            {
+                var rolloverName = "Safety rollover release " + releaseCase;
+                if (!string.IsNullOrEmpty(liveFilter) &&
+                    !rolloverName.Contains(liveFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                checkedScenarios++;
+                try
+                {
+                    await CheckRolloverReleaseAsync(releaseCase, Request);
+                    Console.WriteLine("PASS live  " + rolloverName);
+                }
+                catch (Exception exception)
+                {
+                    failures.Add($"{rolloverName}: {exception.Message}");
+                    Console.WriteLine("FAIL live  " + failures[^1]);
+                }
+            }
+
+            foreach (var copyCase in new[] { "same", "change", "cancel", "image", "composite", "foreign" })
             {
                 var copyName = "Safety clipboard selection " + copyCase;
                 if (!string.IsNullOrEmpty(liveFilter) &&
@@ -582,7 +600,7 @@ internal static class LiveInputCheck
                 checkedScenarios++;
                 try
                 {
-                    await CheckClipboardSelectionFenceAsync(copyCase, Request);
+                    await CheckClipboardSelectionFenceAsync(copyCase, Request, dispatcher);
                     Console.WriteLine("PASS live  " + copyName);
                 }
                 catch (Exception exception)
@@ -652,7 +670,7 @@ internal static class LiveInputCheck
         var timer = (System.Threading.Timer)typeof(KeyboardHook)
             .GetField("_boundaryDecisionGateTimer", flags)!.GetValue(hook)!;
         if (gateOnly) timer.Change(Timeout.Infinite, Timeout.Infinite);
-        hook.BoundaryDecisionGateExpired += _ => expired.Set();
+        hook.BoundaryDecisionGateFinished += (wasExpired, _) => { if (wasExpired) expired.Set(); };
         var transaction = gateOnly ? Task.FromResult(default(DeferredInputTransactionResult)) :
             Task.Run(() => hook.TryRunWithDeferredPhysicalInput(
                 0, () => true, () => true, () =>
@@ -749,10 +767,92 @@ internal static class LiveInputCheck
         }
     }
 
-    private static async Task CheckClipboardSelectionFenceAsync(
-        string copyCase, Func<string, string?, Task<EditorState>> request)
+    private static async Task CheckRolloverReleaseAsync(
+        string releaseCase, Func<string, string?, Task<EditorState>> request)
     {
-        var initial = await request("Reset", "00000409");
+        var initial = await request("Reset", null);
+        SetForegroundWindow((nint)initial.Window);
+        void CheckFocus()
+        {
+            if (GetForegroundWindow().ToInt64() != initial.Window)
+                throw new InvalidOperationException("Focus left the test editor; input stopped.");
+        }
+
+        using var hook = new KeyboardHook();
+        var fallbackFocus = new InputFocusIdentity(0, 0, 0, "uia:runtime:fixture");
+        var promotedFocus = fallbackFocus with { FocusId = "uia:auto:fixture" };
+        var actualFocus = fallbackFocus;
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hook.CaptureSpaceRolloverReplayCheck = key =>
+        {
+            fallbackFocus = new InputFocusIdentity(key.ForegroundWindow, key.InputTargetWindow, key.ForegroundProcessId, "uia:runtime:fixture");
+            promotedFocus = fallbackFocus with { FocusId = "uia:auto:fixture" };
+            Volatile.Write(ref actualFocus, fallbackFocus);
+            return new SpaceRolloverReplayCheck(fallbackFocus, _ => ValueTask.FromResult(new InputPrivacyResult(
+                InputPrivacyState.Safe, Volatile.Read(ref actualFocus), "fixture")));
+        };
+        hook.BoundaryDecisionGateFinished += (expired, failure) =>
+        {
+            if (failure is not null) released.TrySetException(failure);
+            else if (expired) released.TrySetException(new InvalidOperationException("The timer released the gate instead of the ordinary path."));
+            else released.TrySetResult();
+        };
+        hook.KeyPressed += key =>
+        {
+            if (!key.IsSpaceRollover) return;
+            try
+            {
+                CheckFocus();
+                if (key.BoundaryDecisionGateId == 0)
+                    throw new InvalidOperationException("The second key was not held; no replay was tested.");
+                // This notification is published only after the following key was held.
+                // Change only the virtual identity and leave the native focus in place.
+                if (releaseCase != "same virtual field") Volatile.Write(ref actualFocus, promotedFocus);
+                if (releaseCase == "confirmed promotion")
+                    hook.UpdateSpaceRolloverAfterConfirmedPromotion(key.BoundaryDecisionGateId, fallbackFocus, promotedFocus);
+                if (!hook.ReleaseBoundaryDecisionGate(key.BoundaryDecisionGateId))
+                    throw new InvalidOperationException("Expiry won before the ordinary release could be tested.");
+            }
+            catch (Exception exception) { released.TrySetException(exception); }
+        };
+
+        hook.Start();
+        CheckFocus();
+        SendKey(0x20, up: false);
+        var digitPressed = false;
+        try
+        {
+            CheckFocus();
+            digitPressed = true;
+            SendKey(0x31, up: false);
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            SendKey(0x20, up: true);
+            if (digitPressed) SendKey(0x31, up: true);
+        }
+
+        CheckFocus();
+        SendKey(0x32, up: false);
+        SendKey(0x32, up: true);
+        var deadline = Stopwatch.StartNew();
+        var actual = await request("Read", null);
+        while (!actual.Text.EndsWith('2') && deadline.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            CheckFocus();
+            await Task.Delay(10);
+            actual = await request("Read", null);
+        }
+        var expected = releaseCase == "changed virtual field" ? " 2" : " 12";
+        if (actual.Text != expected || actual.OtherText.Length != 0)
+            throw new InvalidOperationException($"Expected {JsonSerializer.Serialize(expected)}, got {JsonSerializer.Serialize(actual.Text)}.");
+    }
+
+    private static async Task CheckClipboardSelectionFenceAsync(
+        string copyCase, Func<string, string?, Task<EditorState>> request, Control dispatcher)
+    {
+        var initial = await request("Reset", null);
         await request("SelectFixture", null);
         if (copyCase is "image" or "composite") await request("SetClipboardFixture", copyCase);
         SetForegroundWindow((nint)initial.Window);
@@ -767,17 +867,45 @@ internal static class LiveInputCheck
             context.KeyboardLayout, context.ForegroundProcessId, HotkeyCommand.SelectionCorrection);
         var allowed = 1;
         var injector = new InputInjector { CanCommitReplacement = () => Volatile.Read(ref allowed) == 1 };
-        var clipboardLock = HoldClipboardAsync(null, 0, 150);
+        var clipboardLock = copyCase == "foreign" ? Task.CompletedTask : HoldClipboardAsync(null, 0, 150);
         var copy = Task.Run(() => injector.ReadSelectedTextUsingClipboard(keyboardEvent, KeyboardModifiers.None));
-        await Task.Delay(35);
-        if (copyCase == "change") await request("ChangeField", null);
-        if (copyCase == "cancel") Volatile.Write(ref allowed, 0);
+        const string foreignFixture = "independent clipboard fixture";
+        if (copyCase == "foreign")
+        {
+            EditorState observed;
+            do
+            {
+                if (copy.IsCompleted || GetForegroundWindow().ToInt64() != initial.Window)
+                    throw new InvalidOperationException("Copy window closed before the independent clipboard fixture could be published.");
+                observed = await request("Read", null);
+            }
+            while (observed.CopyRequests == 0);
+
+            dispatcher.Invoke(() =>
+            {
+                if (copy.IsCompleted || GetForegroundWindow().ToInt64() != initial.Window)
+                    throw new InvalidOperationException("Copy window closed before the independent clipboard fixture could be published.");
+                Clipboard.SetText(foreignFixture);
+            });
+        }
+        else
+        {
+            await Task.Delay(35);
+            if (copyCase == "change") await request("ChangeField", null);
+            if (copyCase == "cancel") Volatile.Write(ref allowed, 0);
+        }
         await clipboardLock;
         LanguageSwitcher.Input.Privacy.SelectedTextResult selection;
         try { selection = await copy.WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new TimeoutException("Selection read did not return after clipboard unlock."); }
         var actual = await request("Read", null);
-        if (copyCase is "same" or "image" or "composite")
+        if (copyCase == "foreign")
+        {
+            var foreignPreserved = (string)dispatcher.Invoke(Clipboard.GetText) == foreignFixture;
+            if (selection.State == LanguageSwitcher.Input.Privacy.SelectedTextState.Success || !foreignPreserved)
+                throw new InvalidOperationException($"Independent clipboard was trusted or overwritten: state={selection.State}, preserved={foreignPreserved}.");
+        }
+        else if (copyCase is "same" or "image" or "composite")
         {
             if (selection.State != LanguageSwitcher.Input.Privacy.SelectedTextState.Success ||
                 selection.Text != "source fixture" || actual.CopyRequests == 0)
@@ -864,6 +992,24 @@ internal static class LiveInputCheck
         if (((GetKeyState(0x14) & 1) != 0) == enabled) return;
         KeybdEvent(0x14, (byte)MapVirtualKey(0x14, 0), 0, 0x4C535445);
         KeybdEvent(0x14, (byte)MapVirtualKey(0x14, 0), 2, 0x4C535445);
+    }
+
+    private static void SelectTestLayout(string layout)
+    {
+        if (Environment.GetEnvironmentVariable("LS_LIVE_LOADED_LAYOUTS_ONLY") != "1")
+        {
+            LoadKeyboardLayout(layout, 1);
+            return;
+        }
+
+        var languageId = Convert.ToInt32(layout, 16) & 0xFFFF;
+        var loaded = KeyboardLayoutService.GetLoadedLayouts()
+            .FirstOrDefault(candidate => ((long)candidate & 0xFFFF) == languageId);
+        if (loaded == nint.Zero || ActivateKeyboardLayout(loaded, 0) == nint.Zero ||
+            ((long)GetKeyboardLayout(0) & 0xFFFF) != languageId)
+        {
+            throw new InvalidOperationException($"Test layout {layout} is not available without loading a new layout.");
+        }
     }
 
     private static Task HoldClipboardAsync(ManualResetEventSlim? signal, int delay, int duration)
@@ -968,6 +1114,8 @@ internal static class LiveInputCheck
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern short GetKeyState(int key);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint LoadKeyboardLayout(string name, uint flags);
+    [DllImport("user32.dll")] private static extern nint ActivateKeyboardLayout(nint layout, uint flags);
+    [DllImport("user32.dll")] private static extern nint GetKeyboardLayout(uint threadId);
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint type);
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

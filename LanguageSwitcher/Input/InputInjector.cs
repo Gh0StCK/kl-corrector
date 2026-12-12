@@ -188,9 +188,27 @@ public sealed class InputInjector
                     "InputContextChangedAfterClipboardSelection");
             }
 
-            ownedClipboardSequence = GetClipboardSequenceNumber();
-            var text = ReadSelectionTextWithRetry(CanCopy);
-            if (!CanCopy()) throw new InputSupersededException();
+            var copiedSequence = GetClipboardSequenceNumber();
+            if (ShouldRestoreClipboard(ownedClipboardSequence, copiedSequence))
+                return ClassifyClipboardSelection(null, marker);
+
+            bool IsCopyFromTarget()
+            {
+                var owner = GetClipboardOwner();
+                return owner != nint.Zero &&
+                    GetWindowThreadProcessId(owner, out var ownerProcessId) != 0 &&
+                    ownerProcessId == keyboardEvent.ForegroundProcessId &&
+                    ShouldRestoreClipboard(copiedSequence, GetClipboardSequenceNumber());
+            }
+
+            if (!IsCopyFromTarget())
+                return SelectedTextResult.Failure(SelectedTextState.Unavailable, "ClipboardSelectionSourceUnverified");
+
+            // Only a copy from this editor can extend the version we may restore.
+            ownedClipboardSequence = copiedSequence;
+            bool CanReadCopy() => CanCopy() && IsCopyFromTarget();
+            var text = ReadSelectionTextWithRetry(CanReadCopy);
+            if (!CanReadCopy()) throw new InputSupersededException();
             return ClassifyClipboardSelection(text, marker);
         }
         catch (InputSupersededException)
@@ -1044,6 +1062,10 @@ public sealed class InputInjector
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")]
+    private static extern nint GetClipboardOwner();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenClipboard(nint owner);

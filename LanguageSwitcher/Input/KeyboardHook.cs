@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using LanguageSwitcher.Input.Privacy;
 using LanguageSwitcher.Layout;
 
 namespace LanguageSwitcher.Input;
@@ -67,7 +68,7 @@ public sealed class KeyboardHook : IDisposable
     private Exception? _hookThreadFailure;
     private bool _deferPhysicalInput;
     private bool _observeDeferredSpaceRollover;
-    private Func<CancellationToken, ValueTask<bool>>? _spaceRolloverReplayCheck;
+    private SpaceRolloverReplayCheck? _spaceRolloverReplayCheck;
     private volatile bool _spaceObservedWhileHeld;
     private KeyboardLayoutService.ActiveKeyboardContext _deferredInputContext;
     private long _deferredInputGeneration;
@@ -88,10 +89,10 @@ public sealed class KeyboardHook : IDisposable
 
     public event Action<KeyboardEvent>? KeyPressed;
 
-    internal event Action<Exception?>? BoundaryDecisionGateExpired;
+    internal event Action<bool, Exception?>? BoundaryDecisionGateFinished;
     internal event Action<int>? DeferredInputDiscarded;
     internal Func<long>? ReadInputContextGeneration { get; set; }
-    internal Func<KeyboardEvent, Func<CancellationToken, ValueTask<bool>>?>? CaptureSpaceRolloverReplayCheck { get; set; }
+    internal Func<KeyboardEvent, SpaceRolloverReplayCheck?>? CaptureSpaceRolloverReplayCheck { get; set; }
 
     internal bool DeferredInputContextIsCurrent
     {
@@ -646,7 +647,7 @@ public sealed class KeyboardHook : IDisposable
     internal long TryBeginBoundaryDecisionGate() => TryBeginBoundaryDecisionGate(null, default, null);
 
     private long TryBeginBoundaryDecisionGate(KeyboardEvent? rolloverBoundary, DeferredKeyEvent firstRolloverKey,
-        Func<CancellationToken, ValueTask<bool>>? verifyReplay)
+        SpaceRolloverReplayCheck? verifyReplay)
     {
         lock (_deferredPhysicalInputLock)
         {
@@ -692,6 +693,7 @@ public sealed class KeyboardHook : IDisposable
             return false;
         }
 
+        SpaceRolloverReplayCheck? verifyReplay;
         lock (_deferredPhysicalInputLock)
         {
             if (_activeBoundaryDecisionGateId != gateId)
@@ -700,9 +702,20 @@ public sealed class KeyboardHook : IDisposable
             }
 
             _activeBoundaryDecisionGateId = 0;
+            verifyReplay = _spaceRolloverReplayCheck;
+            _boundaryDecisionGateTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
-        FlushDeferredPhysicalInput();
+        if (verifyReplay is null)
+        {
+            FlushDeferredPhysicalInput();
+        }
+        else
+        {
+            // A release may be requested by the hook callback itself. Do not
+            // wait for a logical focus probe on the low-level hook thread.
+            _ = Task.Run(() => CompleteBoundaryDecisionGateAsync(gateId, verifyReplay, expired: false));
+        }
         return true;
     }
 
@@ -716,10 +729,21 @@ public sealed class KeyboardHook : IDisposable
         }
     }
 
+    internal void UpdateSpaceRolloverAfterConfirmedPromotion(
+        long gateId, InputFocusIdentity previous, InputFocusIdentity current)
+    {
+        if (gateId == 0) return;
+        lock (_deferredPhysicalInputLock)
+        {
+            if (_observeDeferredSpaceRollover && _nextBoundaryDecisionGateId == gateId && !_deferredInputCancelled)
+                _spaceRolloverReplayCheck?.UpdateAfterConfirmedPromotion(previous, current);
+        }
+    }
+
     private void ExpireBoundaryDecisionGate()
     {
         long expiredGateId;
-        Func<CancellationToken, ValueTask<bool>>? verifyReplay;
+        SpaceRolloverReplayCheck? verifyReplay;
         lock (_deferredPhysicalInputLock)
         {
             if (_activeBoundaryDecisionGateId == 0 ||
@@ -736,23 +760,28 @@ public sealed class KeyboardHook : IDisposable
                 Timeout.Infinite);
         }
 
+        _ = CompleteBoundaryDecisionGateAsync(expiredGateId, verifyReplay, expired: true);
+    }
+
+    private async Task CompleteBoundaryDecisionGateAsync(
+        long gateId, SpaceRolloverReplayCheck? verifyReplay, bool expired)
+    {
         Exception? flushFailure = null;
         try
         {
             if (verifyReplay is not null)
             {
-                // Expiry still disallows replacement. Verify the logical
-                // field before releasing held typing; HWND alone is not enough.
+                // Native focus alone cannot distinguish virtual fields.
                 using var timeout = new CancellationTokenSource(SpaceRolloverReplayCheckTimeout);
                 var accepted = false;
                 try
                 {
-                    accepted = verifyReplay(timeout.Token).AsTask().WaitAsync(timeout.Token).GetAwaiter().GetResult();
+                    accepted = await verifyReplay.VerifyAsync(timeout.Token).AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
                 }
                 catch { /* No confirmation must not authorize replay. */ }
-                if (!accepted) DiscardSpaceRollover(expiredGateId);
+                if (!accepted) DiscardSpaceRollover(gateId);
             }
-            FlushDeferredPhysicalInput(out _, verifyReplay is null ? 0 : expiredGateId);
+            FlushDeferredPhysicalInput(out _, verifyReplay is null ? 0 : gateId);
         }
         catch (Exception exception)
         {
@@ -761,11 +790,11 @@ public sealed class KeyboardHook : IDisposable
 
         try
         {
-            BoundaryDecisionGateExpired?.Invoke(flushFailure);
+            BoundaryDecisionGateFinished?.Invoke(expired, flushFailure);
         }
         catch
         {
-            // Диагностика не должна останавливать поток таймера.
+            // Диагностика не должна прерывать завершение обработки.
         }
     }
 

@@ -223,12 +223,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
             _grid.Rows.Clear();
             foreach (var profile in profiles)
             {
-                UpsertApplicationChoice(
-                    new ForegroundApplicationIdentity(
-                        0,
-                        profile.ProcessName,
-                        null),
-                    requiresDecision: false);
+                var name = LanguageSwitcherSettingsSnapshot.NormalizeApplication(profile.ProcessName);
+                if (!_applicationChoices.Any(choice => string.Equals(
+                        choice.Application.ProcessName, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    UpsertApplicationChoice(new ForegroundApplicationIdentity(0, profile.ProcessName, null), requiresDecision: false);
+                }
                 AddProfileRow(
                     profile.ProcessName,
                     profile.Mode);
@@ -497,7 +497,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
             {
                 state.ExecutablePath =
                     LanguageSwitcherSettingsSnapshot.NormalizeExecutablePath(
-                        executablePath) ?? state.ExecutablePath;
+                        executablePath);
                 row.Cells[0].ToolTipText =
                     state.ExecutablePath ?? string.Empty;
                 if (!state.HasProfile)
@@ -803,9 +803,13 @@ internal sealed class ApplicationsSettingsControl : UserControl
                         AccessSelection.Allow &&
                     _accessBeforeEdit != AccessSelection.Allow)
                 {
+                    var executablePath = accessState.ExecutablePath ??
+                        (string.Equals(CurrentApplication, accessState.ProcessName, StringComparison.OrdinalIgnoreCase)
+                            ? CurrentExecutablePath
+                            : null);
                     using var dialog = new UnverifiedInputDialog(
                         $"{accessState.ProcessName}.exe",
-                        accessState.ExecutablePath);
+                        executablePath);
                     if (ConfirmAccess is { } confirm) confirm(dialog);
                     else dialog.ShowDialog(FindForm());
                     var replacement = dialog.Choice switch
@@ -816,7 +820,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
                             AccessSelection.Block,
                         _ => _accessBeforeEdit
                     };
-                    if (replacement != AccessSelection.Allow)
+                    if (replacement == AccessSelection.Allow)
+                    {
+                        accessState.ExecutablePath = executablePath;
+                        _grid.Rows[eventArgs.RowIndex].Cells[0].ToolTipText = executablePath ?? string.Empty;
+                    }
+                    else
                     {
                         _loading = true;
                         try

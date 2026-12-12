@@ -358,7 +358,7 @@ public sealed class DecisionEngine
                 ReplacementFrequencyScore: 0);
         }
 
-        var replacement = _layoutMapper.ConvertLayout(original);
+        var replacement = _layoutMapper.ConvertLayout(original, direction);
         var targetLanguage = direction == LayoutConversionDirection.EnglishToRussian
             ? DetectedLanguage.Russian
             : DetectedLanguage.English;

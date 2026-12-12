@@ -61,6 +61,39 @@ var tests = new (string Name, Action Run)[]
     ("Spaces and punctuation", () => Equal("руддщб цщкдв!", mapper.ConvertLayout("hello, world!"))),
     ("Digits are preserved", () => Equal("еуые123", mapper.ConvertLayout("test123"))),
     ("Punctuation-only text is unchanged", () => Equal("123 !?.,", mapper.ConvertLayout("123 !?.,"))),
+    ("Selection toggles an unambiguous decimal without directing a layout switch", () =>
+    {
+        foreach (var (original, expected) in new[]
+        {
+            ("3,0", "3.0"), ("3.0", "3,0"), ("-12.05", "-12,05"),
+            ("+1234,567", "+1234.567")
+        })
+        {
+            Equal(expected, mapper.ConvertSelection(original, out var direction));
+            EqualValue(LayoutConversionDirection.None, direction);
+        }
+
+        Equal("3,0", mapper.ConvertLayout("3,0"));
+    }),
+    ("Selection leaves ambiguous numeric formats unchanged", () =>
+    {
+        foreach (var original in new[]
+        {
+            "1,000", "-123.456", "12.12.2026", "12/12/2026", "1.2.3", "10,20-30,40",
+            "3,", ".5", "42", "1 234,56", "1,234.56", "+."
+        })
+        {
+            Equal(original, mapper.ConvertSelection(original, out var direction));
+            EqualValue(LayoutConversionDirection.None, direction);
+        }
+    }),
+    ("Selection keeps text layout conversion", () =>
+    {
+        Equal("привет", mapper.ConvertSelection("ghbdtn", out var englishDirection));
+        EqualValue(LayoutConversionDirection.EnglishToRussian, englishDirection);
+        Equal("hello", mapper.ConvertSelection("руддщ", out var russianDirection));
+        EqualValue(LayoutConversionDirection.RussianToEnglish, russianDirection);
+    }),
     ("Empty text is unchanged", () => Equal(string.Empty, mapper.ConvertLayout(string.Empty))),
     ("Explicit conversion round trip", () =>
     {
@@ -3643,6 +3676,29 @@ var tests = new (string Name, Action Run)[]
             }
         }
     }),
+    ("Personalization preserves dotted application names across reload", () =>
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "LanguageSwitcher.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var log = new DiagnosticLog(Path.Combine(directory, "logs"));
+            var store = new LearningSignalStore(log, directory);
+            store.SuppressForSession("ghbdtn", DetectedLanguage.Russian, "Editor.Beta");
+            True(store.ShouldSuppressAutomaticCorrection("ghbdtn", DetectedLanguage.Russian, @"C:\Apps\EDITOR.BETA.EXE"),
+                "the executable filename should match its running process name");
+            False(store.ShouldSuppressAutomaticCorrection("ghbdtn", DetectedLanguage.Russian, "Editor.Stable"),
+                "a different dotted process must not inherit the suppression");
+
+            store.RecordManualCorrection("apple", "фззду", DetectedLanguage.English,
+                DetectedLanguage.Russian, @"C:\Apps\Editor.Beta.exe", DateTimeOffset.UtcNow);
+            var reloaded = new LearningSignalStore(log, directory);
+            Equal("editor.beta", reloaded.Current.ManualCorrectionSignals.Single().Application ?? string.Empty);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }),
     ("Confirmed learned replacement respects scope and explicit policy", () =>
     {
         var directory = Path.Combine(
@@ -4702,6 +4758,38 @@ var tests = new (string Name, Action Run)[]
         });
 
         True(completed, "statistics window verification completed");
+    }),
+    ("Settings failed file replacement keeps the last saved state and cleans up", () =>
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "LanguageSwitcher.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var log = new DiagnosticLog(Path.Combine(directory, "logs"));
+            var store = new UserSettingsStore(log, directory);
+            store.Save(new LanguageSwitcherSettings { DefaultMode = ApplicationCorrectionMode.ManualOnly });
+            var original = File.ReadAllText(store.SettingsPath);
+            var failed = false;
+            using (File.Open(store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try
+                {
+                    store.Save(new LanguageSwitcherSettings { DefaultMode = ApplicationCorrectionMode.Disabled });
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    failed = true;
+                }
+            }
+
+            True(failed, "the open destination must prevent replacement");
+            Equal(original, File.ReadAllText(store.SettingsPath));
+            EqualValue(ApplicationCorrectionMode.ManualOnly, store.Current.DefaultMode);
+            EqualInt(0, Directory.GetFiles(directory, "*.tmp").Length);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
     }),
     ("Settings export and import round trip", () =>
     {
@@ -6523,6 +6611,74 @@ var tests = new (string Name, Action Run)[]
             @"D:\Games\Overwatch\Overwatch.exe",
             state.CurrentExecutablePath ?? string.Empty);
     }),
+    ("Settings application profile reload keeps the precise pending executable", () =>
+    {
+        var state = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            var pending = new ForegroundApplicationIdentity(42, "Editor", @"C:\Beta\Editor.exe");
+            var other = new ForegroundApplicationIdentity(43, "Editor", @"C:\Stable\Editor.exe");
+            applications.AddDetectedApplication(pending, requiresDecision: true, select: true);
+            applications.AddDetectedApplication(other, requiresDecision: false);
+            applications.LoadApplications([new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)], []);
+            ForegroundApplicationIdentity? requested = null;
+            applications.AccessRequested += application => requested = application;
+            Descendants(applications).OfType<Button>().Single(button => button.Text == "Решить…").PerformClick();
+            var picker = Descendants(applications).OfType<ComboBox>()
+                .Single(combo => combo.AccessibleName != "Фильтр доступа");
+            var pendingPath = applications.CurrentExecutablePath;
+            var count = picker.Items.Count;
+            picker.SelectedIndex = picker.SelectedIndex == 0 ? 1 : 0;
+            return (pendingPath, requested, count, OtherPath: applications.CurrentExecutablePath);
+        });
+        Equal(@"C:\Beta\Editor.exe", state.pendingPath ?? string.Empty);
+        Equal(@"C:\Beta\Editor.exe", state.requested?.ExecutablePath ?? string.Empty);
+        EqualInt(2, state.count);
+        Equal(@"C:\Stable\Editor.exe", state.OtherPath ?? string.Empty);
+    }),
+    ("Settings application profile keeps an explicit block without an executable path", () =>
+    {
+        var access = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            applications.LoadApplications(
+                [new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)],
+                [new UnverifiedInputApplication("Editor", @"C:\Beta\Editor.exe", UnverifiedInputDecision.Blocked)]);
+            applications.SetUnverifiedInputDecision("Editor", null, UnverifiedInputDecision.Blocked);
+            return applications.UnverifiedInputApplications.Single();
+        });
+        EqualValue(UnverifiedInputDecision.Blocked, access.Decision);
+        True(access.ExecutablePath is null, "saving profiles would restore the previous executable scope");
+    }),
+    ("Settings application profile can replace a name-wide block with an explicitly chosen path", () =>
+    {
+        var state = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            applications.LoadApplications(
+                [new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)],
+                [new UnverifiedInputApplication("Editor", null, UnverifiedInputDecision.Blocked)]);
+            applications.AddDetectedApplication(new ForegroundApplicationIdentity(42, "Editor", @"C:\Beta\Editor.exe"),
+                requiresDecision: false, select: true);
+            var allowWasEnabled = false;
+            applications.ConfirmAccess = dialog =>
+            {
+                var allow = Descendants(dialog).OfType<Button>().Single(button => button.Text == "Разрешить");
+                allowWasEnabled = allow.Enabled;
+                if (allowWasEnabled)
+                {
+                    typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(allow, [EventArgs.Empty]);
+                }
+            };
+            var cell = Descendants(applications).OfType<DataGridView>().Single().Rows[0].Cells[2];
+            cell.Value = Enum.Parse(cell.Value!.GetType(), "Allow");
+            return (allowWasEnabled, Access: applications.UnverifiedInputApplications.SingleOrDefault());
+        });
+        True(state.allowWasEnabled, "the dialog should use the explicitly selected executable");
+        True(state.Access is { Decision: UnverifiedInputDecision.Allowed }, "the confirmed permission must be saved");
+        Equal(@"C:\Beta\Editor.exe", state.Access?.ExecutablePath ?? string.Empty);
+    }),
     ("Resolve action targets a pending application explicitly", () =>
     {
         var state = RunSta(() =>
@@ -7281,6 +7437,51 @@ var tests = new (string Name, Action Run)[]
         InputScenarioMatrix.ValidateKeyboardMatrix()),
     ("Input numeric keypad preserves physical alternatives", () =>
         InputScenarioMatrix.ValidateNumericKeypad()),
+    ("Input direct replacement selects only loaded keyboard layouts", () =>
+    {
+        nint polish = 0x0415;
+        nint english = 0x0409;
+        nint russian = 0x0419;
+        var service = new KeyboardLayoutService();
+        service.GetLanguage(polish);
+
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Latin, [english, russian]) == english,
+            "an unloaded preference must yield to the available Latin layout");
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Latin, [english, russian, polish]) == polish,
+            "a loaded preference should keep priority");
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Russian, [english, russian]) == russian,
+            "the Latin preference must not override Russian");
+        Throws<InvalidOperationException>(() => service.ResolveLoadedLayout(KeyboardLanguage.Latin, [russian]));
+    }),
+    ("Input rollover rechecks a confirmed focus promotion without weakening the boundary", () =>
+    {
+        var fallback = new InputFocusIdentity(1, 2, 3, "uia:runtime:fixture");
+        var promoted = fallback with { FocusId = "uia:auto:composer" };
+        var other = fallback with { FocusId = "uia:auto:other" };
+        var observed = new InputPrivacyResult(InputPrivacyState.Safe, promoted, "fixture");
+        var replay = new SpaceRolloverReplayCheck(fallback, _ => ValueTask.FromResult(observed));
+
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "a different id without proof must not release held input");
+        replay.UpdateAfterConfirmedPromotion(fallback, promoted);
+        True(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "the confirmed promotion must survive a repeat probe with no second proof");
+        replay.UpdateAfterConfirmedPromotion(fallback, other);
+        observed = observed with { FocusIdentity = other };
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "a stale promotion must not release held input into another field");
+        observed = observed with { State = InputPrivacyState.Password, FocusIdentity = promoted };
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "password classification must override a matching identity");
+    }),
+    ("Input rollover does not hold keys in an unverified allowed field", () =>
+    {
+        var knownField = new InputFocusIdentity(1, 2, 3, "uia:auto:composer");
+        var allowedWithoutProof = knownField with { FocusId = "allowed-native:1:2" };
+        True(SpaceRolloverReplayCheck.CanHoldInput(knownField), "verified fields still support fast input");
+        False(SpaceRolloverReplayCheck.CanHoldInput(allowedWithoutProof),
+            "permission by executable path does not prove which virtual field holds the input");
+    }),
     ("Input numpad punctuation cannot become layout letters", () =>
         InputScenarioMatrix.ValidateNumpadPunctuationRecognition()),
     ("Input Polish QWERTY and numpad stay in one bounded token", () =>
@@ -7866,8 +8067,9 @@ var tests = new (string Name, Action Run)[]
         using var hook = new KeyboardHook();
         using var expired = new ManualResetEventSlim();
         Exception? expirationFailure = null;
-        hook.BoundaryDecisionGateExpired += failure =>
+        hook.BoundaryDecisionGateFinished += (wasExpired, failure) =>
         {
+            if (!wasExpired) return;
             expirationFailure = failure;
             expired.Set();
         };

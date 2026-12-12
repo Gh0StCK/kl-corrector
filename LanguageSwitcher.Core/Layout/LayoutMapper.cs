@@ -10,16 +10,55 @@ public sealed class LayoutMapper
     /// Автоматически определяет направление по буквам исходного текста
     /// и преобразует поддерживаемые символы.
     /// </summary>
-    public string ConvertLayout(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
+    public string ConvertLayout(string text) =>
+        ConvertLayout(text, DetectDirection(text));
 
-        return DetectDirection(text) switch
+    /// <summary>
+    /// Обрабатывает явное исправление выделения, включая десятичный разделитель
+    /// без запроса смены раскладки, если выделено только число.
+    /// </summary>
+    public string ConvertSelection(string text, out LayoutConversionDirection direction)
+    {
+        direction = DetectDirection(text);
+        return direction == LayoutConversionDirection.None
+            ? ToggleDecimalSeparator(text)
+            : ConvertLayout(text, direction);
+    }
+
+    internal string ConvertLayout(string text, LayoutConversionDirection direction) =>
+        direction switch
         {
             LayoutConversionDirection.EnglishToRussian => ConvertToRussian(text),
             LayoutConversionDirection.RussianToEnglish => ConvertToEnglish(text),
             _ => text
         };
+
+    private static string ToggleDecimalSeparator(string text)
+    {
+        var digits = text.AsSpan();
+        if (!digits.IsEmpty && digits[0] is '+' or '-')
+        {
+            digits = digits[1..];
+        }
+
+        var separator = digits.IndexOfAny('.', ',');
+        if (separator <= 0 || separator == digits.Length - 1)
+        {
+            return text;
+        }
+
+        var integer = digits[..separator];
+        var fraction = digits[(separator + 1)..];
+        // A single group such as 1,000 or 12.345 may be a thousands group.
+        if ((integer.Length <= 3 && fraction.Length == 3) ||
+            integer.IndexOfAnyExceptInRange('0', '9') >= 0 ||
+            fraction.IndexOfAnyExceptInRange('0', '9') >= 0)
+        {
+            return text;
+        }
+
+        var original = digits[separator];
+        return text.Replace(original, original == '.' ? ',' : '.');
     }
 
     public string ConvertToRussian(string text)

@@ -1,6 +1,5 @@
 using System.IO;
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using LanguageSwitcher.Core.Recognition;
 using LanguageSwitcher.Storage;
@@ -597,39 +596,8 @@ internal sealed class UsageStatisticsStore : IDisposable
         }
     }
 
-    private void Write(UsageStatisticsDocument document)
-    {
-        var directory = Path.GetDirectoryName(StatisticsPath)
-            ?? throw new InvalidDataException(
-                "Не удалось определить папку локальной статистики.");
-        Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(
-            directory,
-            $"usage-statistics-{Guid.NewGuid():N}.tmp");
-        var json = JsonSerializer.Serialize(
-            document,
-            SerializerOptions);
-
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                json,
-                new UTF8Encoding(
-                    encoderShouldEmitUTF8Identifier: false));
-            File.Move(
-                temporaryPath,
-                StatisticsPath,
-                overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
-    }
+    private void Write(UsageStatisticsDocument document) =>
+        AtomicJsonFile.Write(StatisticsPath, document, SerializerOptions);
 
     private static UsageStatisticsSnapshot CreateSnapshot(
         UsageStatisticsDocument document) =>

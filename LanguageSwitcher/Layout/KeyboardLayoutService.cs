@@ -46,11 +46,14 @@ public sealed class KeyboardLayoutService
         RequestLayoutCore(targetWindow, keyboardLayout);
     }
 
-    internal nint ResolveLoadedLayout(KeyboardLanguage language)
+    internal nint ResolveLoadedLayout(KeyboardLanguage language) =>
+        ResolveLoadedLayout(language, GetLoadedLayouts());
+
+    internal nint ResolveLoadedLayout(KeyboardLanguage language, IReadOnlyList<nint> loaded)
     {
-        var loaded = GetLoadedLayouts();
+        var rememberedLatin = _lastLatinLayout;
         var layout = language == KeyboardLanguage.Latin
-            ? SelectLatinLayout(_lastLatinLayout, loaded)
+            ? SelectLatinLayout(loaded.Contains(rememberedLatin) ? rememberedLatin : nint.Zero, loaded)
             : loaded.FirstOrDefault(candidate => GetLanguageFromLayout(candidate) == language);
         if (layout == 0) throw new InvalidOperationException("Нужная раскладка не загружена.");
         return layout;
