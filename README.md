@@ -2,6 +2,8 @@
 
 Бета **0.9.0-beta.7** · Windows 10/11 x64 · русский ↔ английский
 
+<p><a href="https://github.com/sponsors/Gh0StCK"><img src="https://raw.githubusercontent.com/Gh0StCK/SimpleTabs/2f9604617e55f92054c161cd3006f90080cd0a44/.github/sponsor-button.svg" alt="Sponsor on GitHub" width="182" height="42"></a></p>
+
 KL Corrector исправляет текст, набранный в другой раскладке. Это не переводчик
 и не проверка орфографии: программа меняет символы по расположению клавиш.
 
