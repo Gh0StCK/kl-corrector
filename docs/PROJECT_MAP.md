@@ -154,7 +154,20 @@ ResolveHotkey
 - `LanguageSwitcher/UI/HeaderPanel.cs` — компактный статус программы.
 - `LanguageSwitcher/UI/UiTheme.cs` — общие отступы, цвета и шрифты.
 
-### Тесты и локальные инструменты
+### Запуск из исходников
+
+Чтобы запустить код той же версии, что и установленная программа, откройте
+нужный выпуск в [GitHub Releases](https://github.com/Gh0StCK/kl-corrector/releases)
+и возьмите его исходники (**Source code**). Ветка `main` может отставать от
+выпуска. На Windows x64 с .NET 10 SDK из корня исходников выполните:
+
+```powershell
+dotnet run --project .\LanguageSwitcher\LanguageSwitcher.csproj
+```
+
+См. также [сборку установщика](USER_GUIDE.md#сборка-установщика-локально).
+
+## Тесты и локальные инструменты
 
 `LanguageSwitcher.Tests/Program.cs` остаётся каталогом проверок. Не читайте его
 целиком: ищите отображаемое имя теста через `rg -n`.
