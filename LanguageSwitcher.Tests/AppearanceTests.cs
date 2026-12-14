@@ -17,24 +17,78 @@ internal static class AppearanceTests
     // Explicit opt-in: moves only our synthetic settings window, never changes display settings.
     internal static int RunLiveDpi()
     {
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        var differentDpi = false;
+        var physicalScaleChanged = false;
         try
         {
+            // Use the DPI mode of the compiled app, not the test runner.
+            typeof(MainForm).Assembly.GetType("ApplicationConfiguration", throwOnError: true)!
+                .GetMethod("Initialize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, null);
+
             WithWindow((form, _, _, _) =>
             {
-                Require(Application.HighDpiMode == HighDpiMode.PerMonitorV2,
-                    "Real DPI checks require PerMonitorV2 mode.");
                 var screens = Screen.AllScreens;
                 Require(screens.Length >= 2, "Two monitors are required for this check.");
                 var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
-                var page = Descendants(form).OfType<ApplicationsSettingsControl>().Single();
-                navigation.SelectPage(page);
+                var applications = Descendants(form).OfType<ApplicationsSettingsControl>().Single();
                 form.StartPosition = FormStartPosition.Manual;
                 var changes = 0;
                 form.DpiChanged += (_, _) => changes++;
-                void Visit(Screen screen)
+                foreach (var page in new Control[] { applications, Descendants(form).OfType<GeneralSettingsControl>().Single() })
                 {
+                    navigation.SelectPage(page);
+                    Application.DoEvents();
+                    var initialFrame = Visit(screens[0]);
+                    foreach (var screen in screens.Skip(1))
+                    {
+                        var frame = Visit(screen);
+                        physicalScaleChanged |= Math.Abs(frame.Width - initialFrame.Width) > 2 ||
+                            Math.Abs(frame.Height - initialFrame.Height) > 2;
+                        Visit(screens[0]);
+                    }
+                }
+                if (screens.FirstOrDefault(screen => screen.WorkingArea.Width < form.Width ||
+                        screen.WorkingArea.Height < form.Height) is { } smaller)
+                {
+                    const uint enterSizeMove = 0x0231;
+                    const uint exitSizeMove = 0x0232;
+                    var originalSize = form.Size;
+                    _ = SendMessage(form.Handle, enterSizeMove, 0, 0);
+                    Visit(smaller);
+                    var unfittedBounds = form.Bounds;
+                    _ = SendMessage(form.Handle, exitSizeMove, 0, 0);
+                    Application.DoEvents();
+                    VerifyFit("after the drag");
+                    var fittedSize = form.Size;
+                    form.Location = screens[0].WorkingArea.Location + new Size(12, 12);
+                    _ = SendMessage(form.Handle, enterSizeMove, 0, 0);
+                    _ = SendMessage(form.Handle, exitSizeMove, 0, 0);
+                    Require(form.Size == fittedSize, "An already fitting window was resized.");
+
+                    form.Hide();
+                    form.Size = originalSize;
+                    form.Location = unfittedBounds.Location;
+                    form.ShowFromTray();
+                    Application.DoEvents();
+                    VerifyFit("after tray restore");
+
+                    void VerifyFit(string reason)
+                    {
+                        var frame = ReadWindowFrame(form.Handle);
+                        var work = ReadPhysicalWorkingArea(form.Handle);
+                        Require(smaller.WorkingArea.Contains(form.Bounds) && work.Contains(frame),
+                            $"Window did not fit {reason}: {frame} outside {work} (physical pixels).");
+                        Console.WriteLine($"      Window fitted {reason}: {frame} within {work} (physical pixels).");
+                    }
+                }
+                Console.WriteLine($"      DPI events: {changes}; mode: {Application.HighDpiMode}.");
+
+                Size Visit(Screen screen)
+                {
+                    var previousDpi = GetDpiForWindow(form.Handle);
+                    var previousSize = form.Size;
+                    var previousFont = form.Font.Size;
+                    var previousCards = CaptureCards();
                     form.Location = new Point(screen.WorkingArea.Left + 12, screen.WorkingArea.Top + 12);
                     var wait = System.Diagnostics.Stopwatch.StartNew();
                     while (wait.ElapsedMilliseconds < 400)
@@ -44,56 +98,54 @@ internal static class AppearanceTests
                     }
                     Require(Screen.FromHandle(form.Handle).DeviceName == screen.DeviceName,
                         "Test window did not reach the requested monitor.");
-                    Console.WriteLine($"      Monitor {screen.DeviceName}: native DPI={GetDpiForWindow(form.Handle)}, managed DPI={form.DeviceDpi}, size={form.Size}.");
-                    Require(GetDpiForWindow(form.Handle) == form.DeviceDpi, "Managed/native DPI disagree.");
+                    var dpi = GetDpiForWindow(form.Handle);
+                    var frameSize = ReadWindowFrame(form.Handle).Size;
+                    Console.WriteLine($"      {screen.DeviceName}: frame {frameSize.Width}×{frameSize.Height} px; app {form.Size}; DPI {previousDpi}→{dpi}.");
+                    Require(dpi == form.DeviceDpi && dpi == previousDpi && form.Size == previousSize &&
+                        form.Font.Size == previousFont && changes == 0,
+                        "The app resized or changed its layout DPI while moving to another monitor.");
+                    var cards = CaptureCards();
+                    Require(previousCards.Count > 0 && cards.Count == previousCards.Count && previousCards.All(
+                            pair => cards.TryGetValue(pair.Key, out var bounds) && bounds == pair.Value),
+                        "The relative positions or sizes of the cards changed when moving the window.");
+
                     foreach (var button in Descendants(form).OfType<Button>().Where(button => button.Visible))
                     {
                         var bounds = new Rectangle(form.PointToClient(button.PointToScreen(Point.Empty)), button.Size);
-                        Require(form.ClientRectangle.Contains(bounds), $"Button outside window after DPI change: {button.Text}/{bounds}.");
+                        Require(form.ClientRectangle.Contains(bounds), $"Button outside window after the move: {button.Text}/{bounds}.");
                         for (var parent = button.Parent; parent is not null && parent != form; parent = parent.Parent)
                         {
                             var inParent = new Rectangle(parent.PointToClient(button.PointToScreen(Point.Empty)), button.Size);
                             Require(parent.ClientRectangle.Contains(inParent),
-                                $"Button clipped by {parent.GetType().Name} after DPI change: {button.Text}.");
+                                $"Button clipped by {parent.GetType().Name} after the move: {button.Text}.");
                         }
                         if (button.Text is "Добавить профиль" or "Удалить настройки")
                         {
                             var textWidth = TextRenderer.MeasureText(button.Text, button.Font, Size.Empty,
                                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
                             Require(textWidth + button.Padding.Horizontal <= button.ClientSize.Width,
-                                $"Application action text clipped after DPI change: {button.Text}.");
+                                $"Application action text clipped after the move: {button.Text}.");
                         }
                     }
-                    var grid = Descendants(page).OfType<DataGridView>().Single();
-                    var gridBounds = new Rectangle(page.PointToClient(grid.PointToScreen(Point.Empty)), grid.Size);
-                    Require(page.ClientRectangle.Contains(gridBounds), "Applications table is outside its page after DPI change.");
+                    if (navigation.CurrentPageContent != applications) return frameSize;
+                    var grid = Descendants(applications).OfType<DataGridView>().Single();
+                    var gridBounds = new Rectangle(applications.PointToClient(grid.PointToScreen(Point.Empty)), grid.Size);
+                    Require(applications.ClientRectangle.Contains(gridBounds), "Applications table is outside its page after the move.");
                     Require(grid.Parent!.ClientRectangle.Contains(grid.Bounds),
-                        "Applications table is clipped by its card after DPI change.");
+                        "Applications table is clipped by its card after the move.");
+                    return frameSize;
                 }
-                Visit(screens[0]);
-                var initialDpi = GetDpiForWindow(form.Handle);
-                var initialSize = form.Size;
-                var initialFont = form.Font.Size;
-                foreach (var screen in screens.Skip(1))
-                {
-                    Visit(screen);
-                    differentDpi |= GetDpiForWindow(form.Handle) != initialDpi;
-                    Visit(screens[0]);
-                    Require(GetDpiForWindow(form.Handle) == initialDpi &&
-                            Math.Abs(form.Width - initialSize.Width) <= 2 &&
-                            Math.Abs(form.Height - initialSize.Height) <= 2 &&
-                            Math.Abs(form.Font.Size - initialFont) < 0.01,
-                        "Returning to the original monitor accumulated scaling.");
-                }
-                if (differentDpi) Require(changes >= 2, "Different monitor DPI did not raise round-trip DPI events.");
-                Console.WriteLine($"      DPI events: {changes}; mode: {Application.HighDpiMode}.");
+
+                Dictionary<SettingsCard, Rectangle> CaptureCards() => Descendants(navigation.CurrentPageContent!)
+                    .OfType<SettingsCard>().Where(card => card.Visible).ToDictionary(card => card, card => card.Bounds);
             });
-            Console.WriteLine(differentDpi ? "PASS  Real monitor DPI round trip" : "SKIP  Monitors have equal effective DPI; different-DPI behavior is not confirmed.");
+            Console.WriteLine(physicalScaleChanged ? "PASS  Real monitor round trip without app DPI changes" :
+                "SKIP  No physical scale difference observed; moving between different scales was not confirmed.");
             return 0;
         }
         catch (Exception exception)
         {
-            Console.Error.WriteLine("FAIL  Real monitor DPI round trip: " + exception.Message);
+            Console.Error.WriteLine("FAIL  Real monitor round trip: " + exception.Message);
             return 1;
         }
     }
@@ -101,10 +153,71 @@ internal static class AppearanceTests
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
 
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, uint attribute, out WindowFrame value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint window, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+
+    private static Rectangle ReadWindowFrame(nint window)
+    {
+        const uint extendedFrameBounds = 9;
+        Require(DwmGetWindowAttribute(window, extendedFrameBounds, out var frame, Marshal.SizeOf<WindowFrame>()) == 0,
+            "Could not read the physical window frame.");
+        return frame.ToRectangle();
+    }
+
+    private static Rectangle ReadPhysicalWorkingArea(nint window)
+    {
+        // DWM reports physical coordinates, so request the monitor bounds in the same context.
+        var oldContext = SetThreadDpiAwarenessContext(new nint(-4));
+        Require(oldContext != nint.Zero, "Could not query the monitor in physical coordinates.");
+        try
+        {
+            var monitor = MonitorFromWindow(window, 2);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            Require(monitor != nint.Zero && GetMonitorInfo(monitor, ref info), "Could not read the monitor work area.");
+            return info.WorkingArea.ToRectangle();
+        }
+        finally
+        {
+            _ = SetThreadDpiAwarenessContext(oldContext);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public WindowFrame Bounds;
+        public WindowFrame WorkingArea;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowFrame
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+
+        public readonly Rectangle ToRectangle() => Rectangle.FromLTRB(Left, Top, Right, Bottom);
+    }
+
     internal static void SettingsExposeQuickActionsWithoutSaving() => WithWindow((form, _, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
-        var save = Descendants(form).OfType<Button>().Single(button => button.Text == "Сохранить");
         var header = Descendants(form).OfType<HeaderPanel>().Single();
         header.SetStatus(HeaderState.Running);
         var pause = Descendants(header).OfType<Button>().SingleOrDefault(button => button.Text == "Пауза");
@@ -114,7 +227,8 @@ internal static class AppearanceTests
         form.PauseToggleRequested += () => pauseRequests++;
         pause!.PerformClick();
         Require(pauseRequests == 1, "Pause did not reach the application command.");
-        Require(!save.Enabled, "Pause was treated as an unsaved settings edit.");
+        Require(!Descendants(form).OfType<Button>().Any(button => button.Text is "Сохранить" or "Отменить изменения"),
+            "The footer still asks for manual saving.");
         header.SetStatus(HeaderState.Paused);
         Require(pause.Text == "Продолжить",
             "The heading does not offer resume after pausing.");
@@ -197,18 +311,82 @@ internal static class AppearanceTests
 
     internal static void ExportDoesNotApplyPendingChanges() => WithWindow((form, store, _, directory) =>
     {
-        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
-        var save = Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton;
-        dark.Checked = true;
-        Require(save.Enabled && !store.Current.UseDarkTheme, "The theme change must be pending before export.");
+        Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема").Checked = true;
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var input = Descendants(navigation.CurrentPageContent!).OfType<TextBox>().Single();
+        input.Text = "черновик";
         form.ExportSettings(() => null);
-        Require(save.Enabled && !store.Current.UseDarkTheme, "Cancelling export must not apply the theme.");
         var path = Path.Combine(directory, "export.json");
         form.ExportSettings(() => path);
-        Require(File.Exists(path), "The file with saved settings was not exported.");
         using var exported = JsonDocument.Parse(File.ReadAllText(path));
-        Require(!exported.RootElement.GetProperty("UseDarkTheme").GetBoolean() && save.Enabled && !store.Current.UseDarkTheme,
-            "Export must copy the saved settings without applying pending edits.");
+        Require(exported.RootElement.GetProperty("UseDarkTheme").GetBoolean() &&
+                exported.RootElement.GetProperty("ExcludedWords").GetArrayLength() == 0 &&
+                store.Current.ExcludedWords.Count == 0 && input.Text == "черновик",
+            "Export must contain applied settings without silently adding or discarding a draft.");
+    });
+
+    internal static void RulesSaveOnlyAfterAction() => WithWindow((form, store, log, directory) =>
+    {
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var exceptions = Descendants(navigation.CurrentPageContent!).ToArray();
+        var word = exceptions.OfType<TextBox>().Single();
+        word.Text = "sampleword";
+        Require(store.Current.ExcludedWords.Count == 0, "Typing an exception modified saved settings.");
+        exceptions.OfType<Button>().Single(item => item.Text == "Добавить").PerformClick();
+        Require(new UserSettingsStore(log, directory).Current.ExcludedWords.Single() == "sampleword" && word.TextLength == 0,
+            "Adding an exception did not persist it.");
+
+        navigation.PageButtons.Single(item => item.Text == "Замены").PerformClick();
+        var replacements = Descendants(navigation.CurrentPageContent!).ToArray();
+        var fields = replacements.OfType<TextBox>().ToArray();
+        var add = replacements.OfType<Button>().Single(item => item.Text == "Добавить замену");
+        fields[0].Text = "sampleword";
+        fields[1].Text = "replacement";
+        add.PerformClick();
+        Require(store.Current.UserRules.Count == 0 && fields[0].Text == "sampleword",
+            "A conflicting rule was saved or the failed attempt discarded its draft.");
+        fields[0].Text = "samplesource";
+        add.PerformClick();
+        var grid = replacements.OfType<DataGridView>().Single();
+        Require(grid.Rows.Count == 1 && new UserSettingsStore(log, directory).Current.UserRules.Single().Replacement == "replacement",
+            "Adding a replacement did not persist it.");
+        grid.CurrentCell = grid.Rows[0].Cells[0];
+        grid.Rows[0].Selected = true;
+        fields[1].Text = "changed";
+        replacements.OfType<Button>().Single(item => item.Text == "Обновить строку").PerformClick();
+        Require(new UserSettingsStore(log, directory).Current.UserRules.Single().Replacement == "changed",
+            "Updating a replacement did not persist it.");
+        grid.CurrentCell = grid.Rows[0].Cells[0];
+        grid.Rows[0].Selected = true;
+        var remove = replacements.OfType<Button>().Single(item => item.Text == "Удалить");
+        remove.PerformClick();
+        Require(store.Current.UserRules.Count == 1 && grid.Rows.Count == 1,
+            "Declining deletion did not protect the rule.");
+    }, confirmSettingsAction: (_, _) => false);
+
+    internal static void FailedSettingsWriteKeepsPreviousValues() => WithWindow((form, store, _, _) =>
+    {
+        // A directory at the JSON path blocks atomic replacement without locking any user file.
+        Directory.CreateDirectory(store.SettingsPath);
+        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
+        var light = form.BackColor;
+        dark.Checked = true;
+        Require(!dark.Checked && !store.Current.UseDarkTheme && form.BackColor == light,
+            "A failed theme write left an unsaved value active.");
+        var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
+        Require(Descendants(footer).OfType<Label>().Any(label => label.Text.Contains("Не удалось") &&
+                    label.ForeColor == UiColors.Error), "A failed write was not surfaced.");
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+        var controls = Descendants(navigation.CurrentPageContent!).ToArray();
+        var word = controls.OfType<TextBox>().Single();
+        word.Text = "sampleword";
+        controls.OfType<Button>().Single(item => item.Text == "Добавить").PerformClick();
+        Require(word.Text == "sampleword" && store.Current.ExcludedWords.Count == 0 &&
+                controls.OfType<DataGridView>().Single().Rows.Count == 0,
+            "A failed rule write lost the draft or showed an uncommitted row.");
     });
 
     internal static void LeavingHotkeyCaptureClearsTemporaryWarning() => WithWindow((form, _, _, _) =>
@@ -235,7 +413,7 @@ internal static class AppearanceTests
             "Leaving a committed valid gesture must clear a later temporary warning too.");
     });
 
-    internal static void OrdinaryEditsDoNotReapplyTheme() => WithWindow((form, _, _, _) =>
+    internal static void OrdinaryEditsDoNotReapplyTheme() => WithWindow((form, store, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
         var general = Descendants(form).OfType<GeneralSettingsControl>().Single();
@@ -246,8 +424,8 @@ internal static class AppearanceTests
         Application.DoEvents();
         Console.WriteLine($"      Navigation invalidations on ordinary setting edit: {invalidations}");
         Require(invalidations == 0, "An ordinary setting edit reapplied colors to unrelated navigation controls.");
-        var save = Descendants(form).OfType<Button>().Single(item => item.Text == "Сохранить");
-        Require(save.Enabled, "Skipping theme refresh lost the edited settings state.");
+        Require(store.Current.EnableShortPhraseCorrection == check.Checked,
+            "Skipping theme refresh lost the edited settings state.");
     });
 
     internal static void StatusSharesSectionHeadingWithoutTopGap()
@@ -493,6 +671,75 @@ internal static class AppearanceTests
         }
     });
 
+    internal static void AboutCardsAlignAndKeepUpdatesReachable() => WithWindow((form, _, _, _) =>
+    {
+        form.Scale(new SizeF(1.25F, 1.25F));
+        form.Size = new Size(1366, 718);
+        form.ShowUpdateSettings();
+        var page = Descendants(form).OfType<AboutSettingsControl>().Single();
+        var version = FindCard("Информация о версии");
+        var privacy = FindCard("Конфиденциальность");
+        var updates = FindCard("Обновления");
+        var dark = Descendants(form).OfType<CheckBox>().Single(item => item.Text == "Тёмная тема");
+        foreach (var enabled in new[] { false, true })
+        {
+            dark.Checked = enabled;
+            Application.DoEvents();
+            Require(version.Top == privacy.Top && version.Bottom == privacy.Bottom,
+                $"About cards have different borders: version={version.Bounds}; privacy={privacy.Bounds}.");
+            Require(!page.VerticalScroll.Visible,
+                $"The compact About page should fit at 1366x718 and simulated 125%: page={page.ClientSize}; " +
+                string.Join("; ", Descendants(page).Where(control => control.Visible && control is Panel or Label)
+                    .Select(control => $"{control.GetType().Name}/{control.Text}={control.Bounds}, pref={control.PreferredSize}")));
+            CaptureReference(form, $"about-125-{(enabled ? "dark" : "light")}");
+        }
+
+        form.Size = form.MinimumSize;
+        var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+        navigation.PageButtons.Single(button => button.Text == "Общие").PerformClick();
+        const string longStatus = "Тихое обновление недоступно для этой копии. Откройте выпуск.";
+        page.ShowUpdateStatus(longStatus, hasRelease: true);
+        form.ShowUpdateSettings();
+        Application.DoEvents();
+        var actions = Descendants(updates).OfType<Button>().Where(button => button.Visible).ToArray();
+        Require(page.VerticalScroll.Visible, "At minimum size updates must remain reachable by scrolling.");
+        Require(actions.Length == 2, "Both update actions must remain visible after a release is found.");
+        var status = Descendants(updates).OfType<Label>().Single(label => label.Text == longStatus);
+        foreach (var action in actions.Cast<Control>().Append(status))
+        {
+            page.ScrollControlIntoView(action);
+            var bounds = page.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
+            Require(page.ClientRectangle.Contains(bounds), $"Scrolling must fully reveal '{action.Text}'.");
+            Require(action.Parent!.ClientRectangle.Contains(action.Bounds) &&
+                updates.ClientRectangle.Contains(updates.RectangleToClient(action.RectangleToScreen(action.ClientRectangle))),
+                $"The update card must not clip '{action.Text}' after wrapping.");
+        }
+        var cardBounds = page.RectangleToClient(updates.RectangleToScreen(updates.ClientRectangle));
+        Require(page.ClientSize.Width - cardBounds.Right >= UiSpacing.Small,
+            "The card must leave a gap beside the scrollbar.");
+
+        SettingsCard FindCard(string title) => Descendants(page).OfType<Label>()
+            .Single(label => label.Text == title).Parent!.Parent as SettingsCard ??
+                throw new InvalidOperationException("Missing card: " + title);
+    });
+
+    internal static void AboutCopiesTheFullBuild() => WithWindow((form, _, _, _) =>
+    {
+        string? copied = null;
+        using var host = new Form { ClientSize = new Size(900, 600) };
+        using var page = new AboutSettingsControl(text => copied = text);
+        host.Controls.Add(page);
+        host.Show(form);
+        Application.DoEvents();
+        Require(Descendants(page).OfType<Label>().Any(label => label.Text == $"Сборка: {AppVersionInfo.ShortBuildLabel}"),
+            "The card must display the compact build label.");
+        var copy = Descendants(page).OfType<Button>().Single(button => button.Text == "Копировать сборку");
+        Require(copy.Visible && copy.TabStop, "Copy must be accessible by keyboard.");
+        copy.PerformClick();
+        Require(copied == AppVersionInfo.BuildLabel && copied != AppVersionInfo.ShortBuildLabel,
+            "Copy must include the complete build data, including the suffix.");
+    });
+
     internal static void ReferenceStyleReachesEveryPage() => WithWindow((form, _, _, _) =>
     {
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
@@ -561,6 +808,16 @@ internal static class AppearanceTests
                 typeof(TabControl).GetMethod("OnDrawItem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tabs, [args]);
                 Require(picture.GetPixel(bounds.Left + 12, bounds.Bottom - 1).ToArgb() == UiColors.DialogAccent.ToArgb(),
                     "Theme application overwrites the selected statistics tab accent.");
+            }
+            if (dark && !SystemInformation.HighContrast)
+            {
+                var lastTab = tabs.GetTabRect(tabs.TabCount - 1);
+                var sample = new Point(lastTab.Right + 16, lastTab.Top + lastTab.Height / 2);
+                Require(tabs.ClientRectangle.Contains(sample), "The test needs space beside the tabs.");
+                using var picture = new Bitmap(tabs.Width, tabs.Height);
+                tabs.DrawToBitmap(picture, tabs.ClientRectangle);
+                Require(picture.GetPixel(sample.X, sample.Y).ToArgb() == UiColors.DialogCanvas.ToArgb(),
+                    "The unused statistics tab strip has the wrong background in dark mode.");
             }
         }
     });
@@ -760,17 +1017,18 @@ internal static class AppearanceTests
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
-    internal static void ThemePreviewsAndCancels() => WithWindow((form, store, _, _) =>
+    internal static void ThemeAppliesAndPersists() => WithWindow((form, store, log, directory) =>
     {
         var dark = Descendants(form).OfType<CheckBox>().SingleOrDefault(item => item.Text == "Тёмная тема");
         Require(dark is not null, "General settings have no dark appearance switch.");
         var lightBackground = form.BackColor;
         dark!.Checked = true;
-        Require(form.BackColor.GetBrightness() < .25F, "Dark appearance was not previewed immediately.");
-        Require(ReadDark(form.CollectSettings()) && !ReadDark(store.Current), "Preview saved prematurely or was not collected.");
-        var cancel = Descendants(form).OfType<Button>().Single(item => item.Text == "Отменить изменения");
-        cancel.PerformClick();
-        Require(!dark.Checked && form.BackColor.ToArgb() == lightBackground.ToArgb(), "Cancel did not restore the saved light appearance.");
+        Require(form.BackColor.GetBrightness() < .25F, "Dark appearance did not apply immediately.");
+        Require(ReadDark(store.Current) && ReadDark(new UserSettingsStore(log, directory).Current),
+            "Changing appearance did not persist the dark theme immediately.");
+        dark.Checked = false;
+        Require(form.BackColor.ToArgb() == lightBackground.ToArgb() && !ReadDark(new UserSettingsStore(log, directory).Current),
+            "Switching back to light did not apply and persist.");
         var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
         Require(navigation.SelectedPageButton?.BackColor.ToArgb() == UiColors.Selection.ToArgb() &&
                 navigation.SelectedPageButton?.FlatAppearance.MouseOverBackColor.ToArgb() == UiColors.Selection.ToArgb(),
@@ -957,7 +1215,6 @@ internal static class AppearanceTests
             form.ShowUpdateSettings();
             var release = Descendants(form).OfType<Button>().Single(item => item.Text == "Открыть выпуск");
             var check = Descendants(form).OfType<Button>().Single(item => item.Text == "Проверить сейчас");
-            var footer = Descendants(form).OfType<SettingsFooterControl>().Single();
             var notifications = 0;
             form.StartupUpdateAvailable += _ => notifications++;
 
@@ -966,12 +1223,12 @@ internal static class AppearanceTests
                 "Default startup check did not finish.");
             startup.GetAwaiter().GetResult();
             form.CheckForStartupUpdateAsync().GetAwaiter().GetResult();
-            Require(requests == 1 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+            Require(requests == 1 && release.Visible && notifications == 1 && !File.Exists(store.SettingsPath),
                 "Default startup must check once and notify without changing settings.");
             check.PerformClick();
             Require(SpinWait.SpinUntil(() => { Application.DoEvents(); return check.Enabled; }, 3000),
                 "Manual check did not finish.");
-            Require(requests == 2 && release.Visible && notifications == 1 && !footer.SaveButton.Enabled,
+            Require(requests == 2 && release.Visible && notifications == 1 && !File.Exists(store.SettingsPath),
                 "The button must still check on demand without a second startup notification.");
 
             File.WriteAllText(store.SettingsPath, """
@@ -1025,7 +1282,7 @@ internal static class AppearanceTests
     {
         using var key = RSA.Create(3072);
         var trusted = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
-        foreach (var mode in new[] { "notify", "automatic", "button", "button dirty", "restart", "portable", "dirty", "import", "draft", "replacement draft" })
+        foreach (var mode in new[] { "notify", "automatic", "button", "restart", "portable", "turned off", "import", "draft", "replacement draft", "declined" })
         {
             var assetRequests = 0;
             using var client = UpdateCheckTests.CreateSilentReleaseClient(key, () => assetRequests++);
@@ -1034,17 +1291,23 @@ internal static class AppearanceTests
                 form.ShowUpdateSettings();
                 var auto = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически");
                 var notify = Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Сообщать о новой версии");
-                var automatic = mode is not ("notify" or "import");
+                var automatic = mode is not ("notify" or "import" or "declined");
                 Require(auto.Enabled && auto.Checked == automatic && notify.Checked == !automatic,
                     "A trusted build must display the mode already loaded from disk.");
                 var reopened = new UserSettingsStore(log, directory).Current;
                 Require(reopened.AutoInstallUpdates == automatic,
                     "Automatic installation stays opt-in and import must not enable it.");
-                if (mode is "dirty" or "button dirty")
+                if (mode == "turned off")
                 {
                     notify.Checked = true;
-                    Require(Descendants(form).OfType<SettingsFooterControl>().Single().SaveButton.Enabled,
-                        "Changing the loaded mode without saving must leave pending edits.");
+                    Require(!store.Current.AutoInstallUpdates && !new UserSettingsStore(log, directory).Current.AutoInstallUpdates,
+                        "Turning off silent installation must take effect immediately.");
+                }
+                if (mode == "declined")
+                {
+                    auto.Checked = true;
+                    Require(!store.Current.AutoInstallUpdates && notify.Checked && !auto.Checked,
+                        "Declining consent must keep notifications selected.");
                 }
                 if (mode is "draft" or "replacement draft")
                 {
@@ -1086,21 +1349,24 @@ internal static class AppearanceTests
                     $"Incorrect installer download or startup handoff for {mode}.");
                 Require(!VerifiedUpdateInstaller.AutomaticInstallationInProgress(), "Cancelled or completed handoff must release the app's guard.");
 
-                auto.Checked = true;
-                var selected = form.CollectSettings();
-                Require(selected.AutoInstallUpdates, "The radio button must persist the automatic mode.");
+                if (mode == "notify")
+                {
+                    auto.Checked = true;
+                    Require(auto.Checked && new UserSettingsStore(log, directory).Current.AutoInstallUpdates,
+                        "The confirmed automatic mode was not persisted.");
+                }
             }, new UpdateCheckService(client, trusted), () => mode == "portable" ? null : @"D:\KL Test\installed",
                 prepareSettings: (store, directory) =>
                 {
                     var settings = store.Current.ToEditable();
                     Require(!settings.AutoInstallUpdates, "Automatic installation must be off in a fresh profile.");
-                    settings.AutoInstallUpdates = mode != "notify";
+                    settings.AutoInstallUpdates = mode is not ("notify" or "declined");
                     store.Save(settings);
                     if (mode != "import") return;
                     var file = Path.Combine(directory, "import-auto.json");
                     store.Export(file);
                     store.Import(file);
-                });
+                }, confirmSettingsAction: (_, _) => mode != "declined");
         }
     }
 
@@ -1117,7 +1383,12 @@ internal static class AppearanceTests
             {
                 form.ShowUpdateSettings();
                 if (dirty)
-                    Descendants(form).OfType<RadioButton>().Single(item => item.Text == "Устанавливать автоматически").Checked = true;
+                {
+                    var navigation = Descendants(form).OfType<SettingsNavigationControl>().Single();
+                    navigation.PageButtons.Single(item => item.Text == "Исключения").PerformClick();
+                    Descendants(navigation.CurrentPageContent!).OfType<TextBox>().Single().Text = "черновик";
+                    form.ShowUpdateSettings();
+                }
                 var launches = 0;
                 form.VerifiedUpdateReady += installer =>
                 {
@@ -1144,7 +1415,8 @@ internal static class AppearanceTests
 
     private static void WithWindow(Action<MainForm, UserSettingsStore, DiagnosticLog, string> check,
         UpdateCheckService? updateCheckService = null, Func<string?>? getUpdateInstallDirectory = null,
-        Func<string, bool>? confirmManualUpdate = null, Action<UserSettingsStore, string>? prepareSettings = null)
+        Func<string, bool>? confirmManualUpdate = null, Action<UserSettingsStore, string>? prepareSettings = null,
+        Func<string, string, bool>? confirmSettingsAction = null)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -1161,7 +1433,13 @@ internal static class AppearanceTests
                     using var controller = new GlobalInputController(log, store, tracker);
                     using var form = new MainForm(log, controller, store, new AutoStartService(), tracker,
                         updateCheckService: updateCheckService, getUpdateInstallDirectory: getUpdateInstallDirectory,
-                        confirmManualUpdate: confirmManualUpdate);
+                        confirmManualUpdate: confirmManualUpdate, confirmSettingsAction: confirmSettingsAction);
+                    if (Screen.PrimaryScreen is { } primary)
+                    {
+                        // The layout fixtures start on a known screen instead of following the active monitor.
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = primary.WorkingArea.Location + new Size(12, 12);
+                    }
                     form.Show();
                     Application.DoEvents();
                     try { check(form, store, log, directory); }

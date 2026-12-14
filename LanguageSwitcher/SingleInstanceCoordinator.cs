@@ -1,5 +1,12 @@
 namespace LanguageSwitcher;
 
+internal enum LaunchIntent
+{
+    Normal,
+    Background,
+    ShowSettings
+}
+
 internal sealed class SingleInstanceCoordinator : IDisposable
 {
     private const string DefaultInstanceName =
@@ -7,6 +14,7 @@ internal sealed class SingleInstanceCoordinator : IDisposable
 
     private readonly Mutex _mutex;
     private readonly EventWaitHandle _activationEvent;
+    private readonly EventWaitHandle _showSettingsEvent;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly bool _ownsMutex;
     private Task? _listener;
@@ -31,9 +39,13 @@ internal sealed class SingleInstanceCoordinator : IDisposable
             initialState: false,
             EventResetMode.AutoReset,
             activationEventName);
+        _showSettingsEvent = new EventWaitHandle(
+            initialState: false,
+            EventResetMode.AutoReset,
+            $@"Local\{instanceName}.ShowSettings");
     }
 
-    public event Action? ActivationRequested;
+    public event Action<LaunchIntent>? ActivationRequested;
 
     public bool IsPrimaryInstance { get; }
 
@@ -49,13 +61,13 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         _listener = Task.Run(Listen);
     }
 
-    public void NotifyPrimaryInstance()
+    public void NotifyPrimaryInstance(LaunchIntent intent)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (!IsPrimaryInstance)
+        if (!IsPrimaryInstance && intent != LaunchIntent.Background)
         {
-            _activationEvent.Set();
+            (intent == LaunchIntent.ShowSettings ? _showSettingsEvent : _activationEvent).Set();
         }
     }
 
@@ -90,6 +102,7 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         }
 
         _activationEvent.Dispose();
+        _showSettingsEvent.Dispose();
         _mutex.Dispose();
         _cancellation.Dispose();
     }
@@ -99,20 +112,21 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         var waitHandles = new WaitHandle[]
         {
             _activationEvent,
+            _showSettingsEvent,
             _cancellation.Token.WaitHandle
         };
 
         while (!_cancellation.IsCancellationRequested)
         {
             var signaled = WaitHandle.WaitAny(waitHandles);
-            if (signaled != 0 || _cancellation.IsCancellationRequested)
+            if (signaled == 2 || _cancellation.IsCancellationRequested)
             {
                 return;
             }
 
             try
             {
-                ActivationRequested?.Invoke();
+                ActivationRequested?.Invoke(signaled == 1 ? LaunchIntent.ShowSettings : LaunchIntent.Normal);
             }
             catch
             {

@@ -339,7 +339,7 @@ internal sealed class CrashReportCollector : IDisposable
             _startedAt,
             AppVersionInfo.Current,
             _isDebuggerAttached());
-        WriteJsonAtomically(SessionMarkerPath, marker);
+        AtomicJsonFile.Write(SessionMarkerPath, marker, SerializerOptions);
     }
 
     private void DeletePreviousSessionMarker()
@@ -386,7 +386,7 @@ internal sealed class CrashReportCollector : IDisposable
                 ReportDirectory,
                 $"stability-{report.OccurredAt:yyyyMMdd-HHmmss-fff}-" +
                 $"{Guid.NewGuid():N}.json");
-            WriteJsonAtomically(path, report);
+            AtomicJsonFile.Write(path, report, SerializerOptions);
             TrimOldReports();
             return true;
         }
@@ -416,40 +416,6 @@ internal sealed class CrashReportCollector : IDisposable
         catch (Exception exception)
         {
             SetLastError(exception);
-        }
-    }
-
-    private static void WriteJsonAtomically<T>(
-        string destinationPath,
-        T value)
-    {
-        var directory = Path.GetDirectoryName(destinationPath)
-            ?? throw new InvalidDataException(
-                "Не удалось определить папку диагностики.");
-        Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(
-            directory,
-            $"stability-{Guid.NewGuid():N}.tmp");
-        var json = JsonSerializer.Serialize(value, SerializerOptions);
-
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                json,
-                new UTF8Encoding(
-                    encoderShouldEmitUTF8Identifier: false));
-            File.Move(
-                temporaryPath,
-                destinationPath,
-                overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
         }
     }
 

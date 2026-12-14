@@ -184,6 +184,85 @@ internal static class InputScenarioMatrix
             "Windows returned no loaded keyboard layouts");
     }
 
+    public static void ValidateNumpadPunctuationRecognition()
+    {
+        foreach (var (prefix, finalKey, shift, backspace, expected) in
+                 new (string, uint, bool, bool, string?)[]
+                 {
+                     ("k.,k", 0xBE, false, false, "люблю"),
+                     ("K><K", 0xBE, true, false, "ЛЮБЛЮ"),
+                     ("k.,k", 0x6E, false, false, null),
+                     ("k.", 0x6E, false, false, null),
+                     ("ghbdtn", 0x6E, false, false, "привет."),
+                     ("k.,k", 0x6E, false, true, "люблю")
+                 })
+        {
+            using var fixture = new ControllerFixture(call => SafeResult("numpad-field", call));
+            var decisions = new List<CorrectionDecision>();
+            fixture.Controller.AnalysisCompleted += decisions.Add;
+
+            foreach (var character in prefix)
+            {
+                var (key, shifted) = KeyFor(character);
+                fixture.Send(key, shift: shifted);
+            }
+            fixture.Send(finalKey, shift: shift);
+            if (backspace)
+            {
+                fixture.Send(0x08);
+                fixture.Send(0xBE);
+            }
+            var token = prefix + (shift ? '>' : '.');
+            fixture.Send(0x20);
+
+            var decision = decisions.Single();
+            var actual = decision.ShouldCorrect
+                ? LanguageSwitcher.Core.Correction.CorrectionTextComposer.ReplaceCore(
+                    token, decision.Original, decision.Replacement)
+                : null;
+            Require(actual == expected,
+                $"'{token}' with final key 0x{finalKey:X}: expected '{expected}', got '{actual}'");
+
+            foreach (var key in KeysFor("k.,k.")) fixture.Send(key);
+            fixture.Send(0x20);
+            Require(decisions.Count == 2 && decisions[1].ShouldCorrect &&
+                    decisions[1].Replacement == "люблю",
+                "the previous keypad symbol changed the interpretation of the next word");
+        }
+
+        using var reopened = new ControllerFixture(call => SafeResult("numpad-field", call));
+        var reopenedDecisions = new List<CorrectionDecision>();
+        reopened.Controller.AnalysisCompleted += reopenedDecisions.Add;
+        foreach (var key in KeysFor("k.,k")) reopened.Send(key);
+        reopened.Send(0x6E);
+        reopened.Send(0x20);
+        reopened.Send(0x08);
+        reopened.Send(0x20);
+        Require(reopenedDecisions.Count == 2 && reopenedDecisions.All(decision => !decision.ShouldCorrect),
+            "removing the trailing space lost the keypad origin of the decimal key");
+
+        foreach (var exclude in new[] { false, true })
+        {
+            using var rules = new ControllerFixture(
+                call => SafeResult("numpad-field", call),
+                configureSettings: settings =>
+                {
+                    settings.UserRules.Add(new UserCorrectionRule("k.,k.", "test rule"));
+                    if (exclude) settings.ExcludedWords.Add("k.,k.");
+                });
+            var ruleDecisions = new List<CorrectionDecision>();
+            rules.Controller.AnalysisCompleted += ruleDecisions.Add;
+            foreach (var key in KeysFor("k.,k")) rules.Send(key);
+            rules.Send(0x6E);
+            rules.Send(0x20);
+            var decision = ruleDecisions.Single();
+            Require(exclude
+                    ? !decision.ShouldCorrect && decision.Classification.Kind == TokenKind.UserExcludedWord
+                    : decision.ShouldCorrect && decision.Replacement == "test rule",
+                "the keypad guard overrode an explicit exclusion or replacement");
+        }
+    }
+
     public static void ValidatePolishAndNumpadBuffer()
     {
         using (var polishFixture = new ControllerFixture(
@@ -731,6 +810,138 @@ internal static class InputScenarioMatrix
             "A stable field lost the beginning of a complete word.");
     }
 
+#if SPACE_TRACE
+    public static void ValidateSpaceBoundaryTrace()
+    {
+        foreach (var denyOnCheck in new[] { 0, 1, 7 })
+        {
+            using var fixture = new ControllerFixture(check => denyOnCheck != 0 && check >= denyOnCheck
+                ? new InputPrivacyResult(InputPrivacyState.Password,
+                    CreateIdentity("private-field-fixture", 1), "private-evidence-fixture")
+                : SafeResult("private-field-fixture", 1));
+            Require(!fixture.Journal.SetEnabled(true), "the diagnostic build can enable its text journal");
+            foreach (var key in KeysFor("ghbdtn")) fixture.Send(key);
+            fixture.Send(0x20);
+            var trace = fixture.ReadSpaceTrace();
+            var stages = trace.Select(line => line.GetProperty("details").GetProperty("Stage").GetString()).ToArray();
+            string[] expected = denyOnCheck == 0
+                ? ["Received", "Processing", "Analyzed", "AutomaticPaused"]
+                : [];
+            Require(stages.SequenceEqual(expected),
+                $"Unexpected space-boundary stages (password check {denyOnCheck}): {string.Join(", ", stages)}");
+            foreach (var line in trace)
+            {
+                var details = line.GetProperty("details");
+                Require(details.EnumerateObject().All(property => property.Name is
+                    "Sequence" or "Stage" or "HasBoundaryGate" or "TokenLength" or "Action" or
+                    "Classification" or "PacketAccepted" or "TransactionPath" or "FailureStage"),
+                    "an undeclared field was logged");
+                var raw = line.GetRawText();
+                Require(!raw.Contains("ghbdtn", StringComparison.Ordinal) &&
+                        !raw.Contains("привет", StringComparison.Ordinal) &&
+                        !raw.Contains("private-", StringComparison.Ordinal) &&
+                        !raw.Contains("test-game", StringComparison.Ordinal), "input or field metadata leaked");
+            }
+            if (denyOnCheck == 0)
+            {
+                var details = trace[2].GetProperty("details");
+                Require(details.GetProperty("TokenLength").GetInt32() == 6 &&
+                        details.GetProperty("Action").GetString() == "Convert",
+                    "the trace did not record the actual recognition outcome");
+                Require(trace.All(line => line.GetProperty("details").GetProperty("Sequence").GetInt64() == 1),
+                    "one space must produce one shared trace sequence");
+            }
+        }
+
+        using var earlyFixture = new ControllerFixture(_ => SafeResult("private-field-fixture", 1));
+        earlyFixture.Send(0x20);
+        var summary = earlyFixture.ReadSpaceTrace().Single();
+        Require(summary.GetProperty("event").GetString() == "UnverifiedSpaceSummary" &&
+                summary.GetProperty("details").GetProperty("Counts").GetProperty("EmptyWord").GetInt32() == 1 &&
+                !summary.GetProperty("details").TryGetProperty("Sequence", out _),
+            "a context-free space did not produce only an aggregate count");
+    }
+#endif
+
+    public static void ValidateFocusIdentityPromotionKeepsWord()
+    {
+        var fallback = SafeResult("", 1);
+        var proof = UiAutomationFocusProbe.ConfirmPromotion(
+            CreateEvent(0x44, (nint)0x0409), fallback.FocusIdentity!,
+            CreateRuntimeKey(null, 1), CreateRuntimeKey("composer", 1), "composer",
+            id => id == "composer");
+        using var fixture = new ControllerFixture(call =>
+            call <= 3 ? fallback : SafeResult("composer", 1) with
+            {
+                ContinuedFromUiAutomationFocus = proof
+            });
+        var analyses = new List<CorrectionDecision>();
+        fixture.Controller.AnalysisCompleted += analyses.Add;
+
+        foreach (var key in KeysFor("ghbdtn")) fixture.Send(key);
+        fixture.Send(0x20);
+
+        Require(analyses.Count == 1 && analyses[0].Original == "ghbdtn" &&
+                analyses[0].Replacement == "привет",
+            "Arrival of AutomationId discarded or truncated the word in the same field.");
+    }
+
+    public static void ValidateUnprovenFocusIdentityPromotionResetsWord()
+    {
+        var reusedRuntimeKey = CreateRuntimeKey("field-b", 1);
+        foreach (var (firstAutomationId, firstKey, secondKey, secondTarget, check) in new[]
+                 {
+                     ("", reusedRuntimeKey, CreateRuntimeKey("field-b", 2), (nint)0x200, "reject-before-read"),
+                     ("", reusedRuntimeKey, CreateRuntimeKey("field-b", 1, 50000), (nint)0x200, "reject-before-read"),
+                     ("", null, reusedRuntimeKey, (nint)0x200, "reject-before-read"),
+                     ("", reusedRuntimeKey, reusedRuntimeKey, (nint)0x300, "reject-before-read"),
+                     ("field-a", reusedRuntimeKey, reusedRuntimeKey, (nint)0x200, "different-stable-id"),
+                     ("", reusedRuntimeKey, reusedRuntimeKey, (nint)0x200, "old-element-not-focused"),
+                     ("", reusedRuntimeKey, reusedRuntimeKey, (nint)0x200, "old-element-removed"),
+                     ("", reusedRuntimeKey, reusedRuntimeKey, (nint)0x200, "stale-observation")
+                 })
+        {
+            var first = SafeResult(firstAutomationId, 1);
+            var previous = first.FocusIdentity!;
+            var proof = UiAutomationFocusProbe.ConfirmPromotion(
+                CreateEvent(0x44, (nint)0x0409) with { InputTargetWindow = secondTarget },
+                check == "stale-observation" ? previous with { } : previous,
+                firstKey, secondKey, "field-b", _ => check switch
+                {
+                    "reject-before-read" => throw new Exception("Previously rejected focus must not be queried."),
+                    "old-element-not-focused" => false,
+                    "old-element-removed" => throw new System.Windows.Automation.ElementNotAvailableException(),
+                    _ => true
+                });
+            var second = SafeResult("field-b", 1) with
+            {
+                FocusIdentity = CreateIdentity("field-b", 1) with { InputTargetWindow = secondTarget },
+                ContinuedFromUiAutomationFocus = proof
+            };
+            using var fixture = new ControllerFixture(call => call <= 3 ? first : second);
+            var analyses = new List<CorrectionDecision>();
+            fixture.Controller.AnalysisCompleted += analyses.Add;
+
+            foreach (var key in KeysFor("ghb")) fixture.Send(key);
+            foreach (var key in KeysFor("dtn")) fixture.Send(key, inputTargetWindow: secondTarget);
+            fixture.Send(0x20, inputTargetWindow: secondTarget);
+            Require(analyses.Count == 0 && fixture.Controller.CurrentCorrectionCandidate is null,
+                $"An unproven field transition ({check}) carried text into another field.");
+
+            foreach (var key in KeysFor("ghbdtn")) fixture.Send(key, inputTargetWindow: secondTarget);
+            fixture.Send(0x20, inputTargetWindow: secondTarget);
+            Require(analyses.Count == 1 && analyses[0].Replacement == "привет",
+                "Recognition did not recover for the next complete word in the new field.");
+        }
+    }
+
+    private static string? CreateRuntimeKey(string? automationId, int runtimeSeed, int controlTypeId = 50004)
+    {
+        _ = UiAutomationFocusIdentity.Create(nint.Zero, controlTypeId, automationId,
+            [runtimeSeed, runtimeSeed + 1], out var key);
+        return key;
+    }
+
     public static void ValidateFocusContinuityDiagnostics()
     {
         if (!BetaDiagnostics.Enabled) return;
@@ -1176,6 +1387,19 @@ internal static class InputScenarioMatrix
                 .Single(item => item.GetProperty("event").GetString() == "InputTokenContinuityLost")
                 .GetProperty("details");
         }
+
+#if SPACE_TRACE
+        public JsonElement[] ReadSpaceTrace()
+        {
+            _diagnosticLog.Dispose();
+            var directory = _diagnosticLog.LogDirectory;
+            if (!Directory.Exists(directory)) return [];
+            return Directory.EnumerateFiles(directory, "space-boundaries-*.jsonl")
+                .SelectMany(File.ReadLines)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .ToArray();
+        }
+#endif
 
         public void SendWithModifiers(
             uint virtualKey,

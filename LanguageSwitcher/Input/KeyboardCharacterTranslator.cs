@@ -30,6 +30,9 @@ internal static class KeyboardCharacterTranslator
     public static bool IsNumpadDecimal(uint virtualKey) =>
         virtualKey == VkDecimal;
 
+    public static bool IsNumpadOperator(uint virtualKey) =>
+        virtualKey is >= VkMultiply and <= VkDivide;
+
     public static bool TryTranslate(KeyboardEvent keyboardEvent, out char character)
     {
         var language = KeyboardLayoutService.GetLanguageFromLayout(

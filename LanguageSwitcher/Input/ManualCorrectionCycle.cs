@@ -14,14 +14,16 @@ internal sealed record ManualCorrectionCycle(
     string AlternateText,
     char? TrailingCharacter,
     KeyboardLanguage CurrentLayout,
-    KeyboardLanguage AlternateLayout)
+    KeyboardLanguage AlternateLayout,
+    int AlternateLiteralPunctuationIndex)
 {
     public static ManualCorrectionCycle AfterCorrection(
         InputFocusIdentity focusIdentity,
         CorrectionCandidate previousCandidate,
         string replacement,
         KeyboardLanguage replacementLayout = KeyboardLanguage.Unknown,
-        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown)
+        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown,
+        int alternateLiteralPunctuationIndex = -1)
     {
         ArgumentNullException.ThrowIfNull(focusIdentity);
         ArgumentNullException.ThrowIfNull(previousCandidate);
@@ -33,7 +35,8 @@ internal sealed record ManualCorrectionCycle(
             previousCandidate.Text,
             previousCandidate.TrailingCharacter,
             replacementLayout,
-            originalLayout);
+            originalLayout,
+            alternateLiteralPunctuationIndex);
     }
 
     public bool TryGetAlternate(

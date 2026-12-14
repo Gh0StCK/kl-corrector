@@ -306,42 +306,8 @@ public sealed class UserSettingsStore
 
     private static void WriteSnapshot(
         string destinationPath,
-        LanguageSwitcherSettingsSnapshot snapshot)
-    {
-        var directory = Path.GetDirectoryName(destinationPath);
-        if (string.IsNullOrWhiteSpace(directory))
-        {
-            throw new InvalidDataException(
-                "Не удалось определить папку файла настроек.");
-        }
-
-        Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(
-            directory,
-            $"settings-{Guid.NewGuid():N}.tmp");
-        var json = JsonSerializer.Serialize(
-            snapshot.ToEditable(),
-            SerializerOptions);
-
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                json,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(
-                temporaryPath,
-                destinationPath,
-                overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
-    }
+        LanguageSwitcherSettingsSnapshot snapshot) =>
+        AtomicJsonFile.Write(destinationPath, snapshot.ToEditable(), SerializerOptions);
 
     private static JsonSerializerOptions CreateOptions()
     {

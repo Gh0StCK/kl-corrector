@@ -12,7 +12,6 @@ internal sealed class ReplacementsSettingsControl : UserControl
     private readonly SettingsButton _editButton = new("Обновить строку", glyph: DialogGlyphs.Correction);
     private readonly Button _deleteButton =
         new SettingsButton("Удалить", glyph: DialogGlyphs.Delete);
-    private bool _loading;
 
     public ReplacementsSettingsControl()
     {
@@ -60,7 +59,10 @@ internal sealed class ReplacementsSettingsControl : UserControl
         RefreshState();
     }
 
-    public event Action? Changed;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<IReadOnlyList<UserCorrectionRule>, string?>? Commit { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? ConfirmRemoval { get; set; }
 
     public IReadOnlyList<UserCorrectionRule> Rules =>
         _grid.Rows
@@ -71,12 +73,6 @@ internal sealed class ReplacementsSettingsControl : UserControl
                 Convert.ToString(row.Cells[1].Value)?.Trim() ??
                     string.Empty))
             .ToArray();
-
-    public void FocusFirstInput()
-    {
-        _sourceInput.Focus();
-        _sourceInput.SelectAll();
-    }
 
     internal bool HasPendingDraft()
     {
@@ -90,26 +86,18 @@ internal sealed class ReplacementsSettingsControl : UserControl
 
     public void LoadRules(IEnumerable<UserCorrectionRule> rules)
     {
-        _loading = true;
-        try
+        _grid.Rows.Clear();
+        foreach (var rule in rules)
         {
-            _grid.Rows.Clear();
-            foreach (var rule in rules)
-            {
-                _grid.Rows.Add(rule.Source, rule.Replacement);
-            }
+            _grid.Rows.Add(rule.Source, rule.Replacement);
+        }
 
-            _sourceInput.Clear();
-            _replacementInput.Clear();
-            _grid.ClearSelection();
-            _grid.CurrentCell = null;
-            ClearValidationMessage();
-            RefreshState();
-        }
-        finally
-        {
-            _loading = false;
-        }
+        _sourceInput.Clear();
+        _replacementInput.Clear();
+        _grid.ClearSelection();
+        _grid.CurrentCell = null;
+        ClearValidationMessage();
+        RefreshState();
     }
 
     private SettingsCard CreateEditor()
@@ -281,13 +269,10 @@ internal sealed class ReplacementsSettingsControl : UserControl
             return;
         }
 
+        if (!TryCommit(Rules.Append(new UserCorrectionRule(source, replacement)).ToArray())) return;
+
         var index = _grid.Rows.Add(source, replacement);
         FinishSuccessfulChange(_grid.Rows[index]);
-
-        if (!_loading)
-        {
-            Changed?.Invoke();
-        }
     }
 
     private void OnRuleInputKeyDown(
@@ -346,13 +331,16 @@ internal sealed class ReplacementsSettingsControl : UserControl
                 replacement,
                 StringComparison.Ordinal);
 
-        row.Cells[0].Value = source;
-        row.Cells[1].Value = replacement;
-        FinishSuccessfulChange(row);
-        if (changed && !_loading)
+        if (changed)
         {
-            Changed?.Invoke();
+            var rules = Rules.ToArray();
+            rules[row.Index] = new UserCorrectionRule(source, replacement);
+            if (!TryCommit(rules)) return;
+
+            row.Cells[0].Value = source;
+            row.Cells[1].Value = replacement;
         }
+        FinishSuccessfulChange(row);
     }
 
     private void RemoveSelectedRule()
@@ -362,14 +350,22 @@ internal sealed class ReplacementsSettingsControl : UserControl
             return;
         }
 
-        _grid.Rows.RemoveAt(_grid.SelectedRows[0].Index);
-        ClearInputsAndSelection();
-        RefreshState();
+        var index = _grid.SelectedRows[0].Index;
+        if (ConfirmRemoval?.Invoke() == false ||
+            !TryCommit(Rules.Where((_, position) => position != index).ToArray())) return;
 
-        if (!_loading)
-        {
-            Changed?.Invoke();
-        }
+        _grid.Rows.RemoveAt(index);
+        ClearInputsAndSelection();
+        ClearValidationMessage();
+        RefreshState();
+    }
+
+    private bool TryCommit(IReadOnlyList<UserCorrectionRule> rules)
+    {
+        var error = Commit?.Invoke(rules);
+        if (error is null) return true;
+        ShowValidationMessage(error);
+        return false;
     }
 
     private DataGridViewRow? FindRow(string source) =>

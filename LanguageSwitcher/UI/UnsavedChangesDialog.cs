@@ -1,17 +1,10 @@
 namespace LanguageSwitcher.UI;
 
-internal enum UnsavedChangesChoice
-{
-    Save,
-    Discard,
-    Cancel
-}
-
 internal sealed class UnsavedChangesDialog : Form
 {
-    public UnsavedChangesDialog(string prompt, bool canSave)
+    public UnsavedChangesDialog(string prompt)
     {
-        Text = "Несохранённые изменения — KL Corrector";
+        Text = "Незавершённое правило — KL Corrector";
         Icon = AppIconProvider.ForWindow;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
@@ -50,23 +43,16 @@ internal sealed class UnsavedChangesDialog : Form
             WrapContents = false,
             Margin = Padding.Empty
         };
-        var discardButton = new SettingsButton("Не сохранять", danger: true);
-        discardButton.Click += (_, _) => Complete(
-            UnsavedChangesChoice.Discard,
-            DialogResult.No);
+        var discardButton = new SettingsButton("Выйти без правила", danger: true)
+        {
+            DialogResult = DialogResult.No
+        };
         var cancelButton = new SettingsButton("Отмена");
         cancelButton.DialogResult = DialogResult.Cancel;
 
         actions.Controls.Add(cancelButton);
         actions.Controls.Add(discardButton);
         AcceptButton = cancelButton;
-        if (canSave)
-        {
-            var saveButton = new SettingsButton("Сохранить", primary: true);
-            saveButton.Click += (_, _) => Complete(UnsavedChangesChoice.Save, DialogResult.Yes);
-            actions.Controls.Add(saveButton);
-            AcceptButton = saveButton;
-        }
         layout.Controls.Add(actions, 0, 1);
         Controls.Add(layout);
 
@@ -74,15 +60,4 @@ internal sealed class UnsavedChangesDialog : Form
         UiAppearance.Apply(this);
     }
 
-    public UnsavedChangesChoice Choice { get; private set; } =
-        UnsavedChangesChoice.Cancel;
-
-    private void Complete(
-        UnsavedChangesChoice choice,
-        DialogResult result)
-    {
-        Choice = choice;
-        DialogResult = result;
-        Close();
-    }
 }

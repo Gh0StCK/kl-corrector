@@ -6,8 +6,23 @@ internal static class UiAutomationFocusIdentity
         nint nativeWindowHandle,
         int controlTypeId,
         string? automationId,
-        IReadOnlyList<int>? runtimeId)
+        IReadOnlyList<int>? runtimeId) =>
+        Create(nativeWindowHandle, controlTypeId, automationId, runtimeId, out _);
+
+    public static string? Create(
+        nint nativeWindowHandle,
+        int controlTypeId,
+        string? automationId,
+        IReadOnlyList<int>? runtimeId,
+        out string? runtimeKey)
     {
+        var runtimeIdText = runtimeId is { Count: > 0 }
+            ? string.Join('.', runtimeId)
+            : null;
+        runtimeKey = runtimeIdText is null
+            ? null
+            : $"{nativeWindowHandle:X}:{controlTypeId:X}:{runtimeIdText}";
+
         if (!string.IsNullOrWhiteSpace(automationId))
         {
             // Modern web editors can recreate their accessibility element
@@ -17,12 +32,8 @@ internal static class UiAutomationFocusIdentity
                    $"{controlTypeId:X}:{automationId.Trim()}";
         }
 
-        if (runtimeId is null || runtimeId.Count == 0)
-        {
-            return null;
-        }
-
-        return $"uia:runtime:{nativeWindowHandle:X}:" +
-               string.Join('.', runtimeId);
+        return runtimeIdText is null
+            ? null
+            : $"uia:runtime:{nativeWindowHandle:X}:{runtimeIdText}";
     }
 }

@@ -61,6 +61,39 @@ var tests = new (string Name, Action Run)[]
     ("Spaces and punctuation", () => Equal("руддщб цщкдв!", mapper.ConvertLayout("hello, world!"))),
     ("Digits are preserved", () => Equal("еуые123", mapper.ConvertLayout("test123"))),
     ("Punctuation-only text is unchanged", () => Equal("123 !?.,", mapper.ConvertLayout("123 !?.,"))),
+    ("Selection toggles an unambiguous decimal without directing a layout switch", () =>
+    {
+        foreach (var (original, expected) in new[]
+        {
+            ("3,0", "3.0"), ("3.0", "3,0"), ("-12.05", "-12,05"),
+            ("+1234,567", "+1234.567")
+        })
+        {
+            Equal(expected, mapper.ConvertSelection(original, out var direction));
+            EqualValue(LayoutConversionDirection.None, direction);
+        }
+
+        Equal("3,0", mapper.ConvertLayout("3,0"));
+    }),
+    ("Selection leaves ambiguous numeric formats unchanged", () =>
+    {
+        foreach (var original in new[]
+        {
+            "1,000", "-123.456", "12.12.2026", "12/12/2026", "1.2.3", "10,20-30,40",
+            "3,", ".5", "42", "1 234,56", "1,234.56", "+."
+        })
+        {
+            Equal(original, mapper.ConvertSelection(original, out var direction));
+            EqualValue(LayoutConversionDirection.None, direction);
+        }
+    }),
+    ("Selection keeps text layout conversion", () =>
+    {
+        Equal("привет", mapper.ConvertSelection("ghbdtn", out var englishDirection));
+        EqualValue(LayoutConversionDirection.EnglishToRussian, englishDirection);
+        Equal("hello", mapper.ConvertSelection("руддщ", out var russianDirection));
+        EqualValue(LayoutConversionDirection.RussianToEnglish, russianDirection);
+    }),
     ("Empty text is unchanged", () => Equal(string.Empty, mapper.ConvertLayout(string.Empty))),
     ("Explicit conversion round trip", () =>
     {
@@ -690,6 +723,11 @@ var tests = new (string Name, Action Run)[]
                 new StringReader("word not-a-number");
             FrequencyLexicon.Load(invalidReader);
         });
+        Throws<InvalidDataException>(() =>
+        {
+            using var extraFieldReader = new StringReader("word\t 10 extra");
+            FrequencyLexicon.Load(extraFieldReader);
+        });
     }),
     ("Frequency lexicon preserves exact scores and zero evidence boundaries", () =>
     {
@@ -1118,10 +1156,6 @@ var tests = new (string Name, Action Run)[]
         True(
             initialization.Milliseconds < 1_000,
             "recognition initialization exceeded 1 second");
-        True(
-            initialization.AllocatedBytes < 100_000_000,
-            "recognition initialization allocated over 100 MB");
-
         Console.WriteLine(
             $"      Initialization: " +
             $"{initialization.Milliseconds:F1} ms, " +
@@ -1132,6 +1166,9 @@ var tests = new (string Name, Action Run)[]
             $"{performance.AllocatedBytesPerEvaluation:F0} B/decision, " +
             $"{performance.EvaluationCount:N0} decisions in " +
             $"{performance.Elapsed.TotalMilliseconds:F0} ms");
+        True(
+            initialization.AllocatedBytes < 20 * 1_048_576,
+            "recognition initialization allocated 20 MiB or more");
     }),
     ("Frequency evidence analyzer keeps validation separate", () =>
     {
@@ -1458,6 +1495,17 @@ var tests = new (string Name, Action Run)[]
         Greater(
             russianModel.Score("привет"),
             russianModel.Score("руддщ"));
+
+        using var sampleReader = new StringReader("\U00010400\t60\n\U00010428  80");
+        var sample = NGramModel.Load(sampleReader);
+        EqualInt(1, sample.EntryCount);
+        True(Math.Abs(sample.Score("\U00010400") - 91D) < 1e-12,
+            "Case normalization or the last weight of the duplicate n-gram changed.");
+        Throws<InvalidDataException>(() =>
+        {
+            using var extraFieldReader = new StringReader("ab 10 extra");
+            NGramModel.Load(extraFieldReader);
+        });
     }),
     ("Recognition token classifier preserves boundaries and precedence", () =>
     {
@@ -2796,6 +2844,9 @@ var tests = new (string Name, Action Run)[]
     ("Diagnostic word journal exposes bounded queue overflow", RecognitionJournalTests.ExposesQueueOverflow),
     ("Diagnostic word journal window makes consent visible", RecognitionJournalTests.WindowMakesConsentVisible),
     ("Diagnostic word journal input traces skips and respects field privacy", InputScenarioMatrix.ValidateRecognitionJournalInput),
+#if SPACE_TRACE
+    ("Diagnostic space trace follows recognition without recording text", InputScenarioMatrix.ValidateSpaceBoundaryTrace),
+#endif
 #if BETA_DIAGNOSTICS
     ("Diagnostic log close failure leaves durable evidence", DiagnosticLogTests.CloseFailureLeavesDurableEvidence),
     ("Diagnostic log initialization failure is visible", DiagnosticLogTests.InitializationFailureIsVisible),
@@ -2897,6 +2948,11 @@ var tests = new (string Name, Action Run)[]
             "0.9.0-beta.1",
             AppVersionInfo.GetBuildLabel(
                 "0.9.0-beta.1"));
+        const string signedBuild = "0.9.0-beta.8+Release.20261201-233754.direct-input.b65d296a679315149dff72a884c7f42a754f6d08";
+        Equal("Release 20261201-233754", AppVersionInfo.GetBuildLabel(signedBuild, compact: true));
+        Equal("Release 20261201-233754.direct-input.b65d296a679315149dff72a884c7f42a754f6d08",
+            AppVersionInfo.GetBuildLabel(signedBuild));
+        Equal("0.9.0-beta.1", AppVersionInfo.GetBuildLabel("0.9.0-beta.1", compact: true));
         Equal(
             "0.9.0-beta.1",
             AppVersionInfo.GetProductVersion(
@@ -2911,8 +2967,20 @@ var tests = new (string Name, Action Run)[]
             AutoStartService.IsCommandForExecutable(
                 "\"C:\\Program Files\\Language Switcher\\" +
                 "LanguageSwitcher.exe\"",
-                current),
+                current, out var needsMigration),
             "quoted current executable");
+        True(needsMigration, "saving the existing legacy registration should mark it for replacement");
+        True(
+            AutoStartService.IsCommandForExecutable(
+                "\"C:\\Program Files\\Language Switcher\\LanguageSwitcher.exe\" --autostart",
+                current, out needsMigration),
+            "the background startup command still identifies the installed executable");
+        False(needsMigration, "the already migrated registration must not be rewritten");
+        False(
+            AutoStartService.IsCommandForExecutable(
+                "\"C:\\Program Files\\Language Switcher\\LanguageSwitcher.exe\" --show-settings",
+                current),
+            "a shortcut that opens settings is not the background startup command");
         True(
             AutoStartService.IsCommandForExecutable(
                 @"C:\LanguageSwitcher\LanguageSwitcher.exe",
@@ -3606,6 +3674,29 @@ var tests = new (string Name, Action Run)[]
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+    }),
+    ("Personalization preserves dotted application names across reload", () =>
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "LanguageSwitcher.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var log = new DiagnosticLog(Path.Combine(directory, "logs"));
+            var store = new LearningSignalStore(log, directory);
+            store.SuppressForSession("ghbdtn", DetectedLanguage.Russian, "Editor.Beta");
+            True(store.ShouldSuppressAutomaticCorrection("ghbdtn", DetectedLanguage.Russian, @"C:\Apps\EDITOR.BETA.EXE"),
+                "the executable filename should match its running process name");
+            False(store.ShouldSuppressAutomaticCorrection("ghbdtn", DetectedLanguage.Russian, "Editor.Stable"),
+                "a different dotted process must not inherit the suppression");
+
+            store.RecordManualCorrection("apple", "фззду", DetectedLanguage.English,
+                DetectedLanguage.Russian, @"C:\Apps\Editor.Beta.exe", DateTimeOffset.UtcNow);
+            var reloaded = new LearningSignalStore(log, directory);
+            Equal("editor.beta", reloaded.Current.ManualCorrectionSignals.Single().Application ?? string.Empty);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }),
     ("Confirmed learned replacement respects scope and explicit policy", () =>
@@ -4668,6 +4759,38 @@ var tests = new (string Name, Action Run)[]
 
         True(completed, "statistics window verification completed");
     }),
+    ("Settings failed file replacement keeps the last saved state and cleans up", () =>
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "LanguageSwitcher.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var log = new DiagnosticLog(Path.Combine(directory, "logs"));
+            var store = new UserSettingsStore(log, directory);
+            store.Save(new LanguageSwitcherSettings { DefaultMode = ApplicationCorrectionMode.ManualOnly });
+            var original = File.ReadAllText(store.SettingsPath);
+            var failed = false;
+            using (File.Open(store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try
+                {
+                    store.Save(new LanguageSwitcherSettings { DefaultMode = ApplicationCorrectionMode.Disabled });
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    failed = true;
+                }
+            }
+
+            True(failed, "the open destination must prevent replacement");
+            Equal(original, File.ReadAllText(store.SettingsPath));
+            EqualValue(ApplicationCorrectionMode.ManualOnly, store.Current.DefaultMode);
+            EqualInt(0, Directory.GetFiles(directory, "*.tmp").Length);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }),
     ("Settings export and import round trip", () =>
     {
         var root = Path.Combine(
@@ -4883,6 +5006,8 @@ var tests = new (string Name, Action Run)[]
     ("Settings replacement reference editor stays comfortable across themes and scales", ReplacementsVisualTests.EditorRemainsComfortableAndContained),
     ("Settings replacement reference fits the actual main window in both themes", AppearanceTests.ReplacementReferenceInMainWindow),
     ("Settings replacement framed fields keep accessible names and click focus", ReplacementsVisualTests.FramedInputsKeepNamesAndFocus),
+    ("Settings About aligns cards and scrolls to updates only when needed", AppearanceTests.AboutCardsAlignAndKeepUpdatesReachable),
+    ("Settings About copies the full build identifier", AppearanceTests.AboutCopiesTheFullBuild),
     ("Settings visual reference reaches every page", AppearanceTests.ReferenceStyleReachesEveryPage),
     ("Settings update check selects the newest eligible release", UpdateCheckTests.SelectsNewestEligibleRelease),
     ("Settings update check uses the public release feed", UpdateCheckTests.ReadsPublicReleaseFeedWithoutApiQuota),
@@ -4922,7 +5047,9 @@ var tests = new (string Name, Action Run)[]
     ("Settings closing window ignores UI updates", AppearanceTests.ClosingWindowIgnoresUiUpdates),
     ("Settings handle loss never runs worker updates inline", AppearanceTests.WindowWithoutHandleDoesNotRunWorkerUpdates),
     ("Settings theme preference round trips with legacy defaults", AppearanceTests.ThemeRoundTripsWithLegacyDefaults),
-    ("Settings theme previews immediately and cancels", AppearanceTests.ThemePreviewsAndCancels),
+    ("Settings theme applies and persists immediately", AppearanceTests.ThemeAppliesAndPersists),
+    ("Settings rules persist only after explicit actions", AppearanceTests.RulesSaveOnlyAfterAction),
+    ("Settings failed writes preserve committed values and drafts", AppearanceTests.FailedSettingsWriteKeepsPreviousValues),
     ("Settings theme repaints the native caption immediately", AppearanceTests.ThemeRepaintsNativeCaptionImmediately),
     ("Settings theme reaches dialogs and keeps readable grids", AppearanceTests.ThemeReachesDialogsAndKeepsReadableGrids),
     ("Settings theme follows detached settings pages", AppearanceTests.ThemeFollowsDetachedPages),
@@ -5124,9 +5251,7 @@ var tests = new (string Name, Action Run)[]
                     .Where(button => button.Text is
                         "Удалить настройки" or
                         "Удалить" or
-                        "Обновить строку" or
-                        "Отменить изменения" or
-                        "Сохранить")
+                        "Обновить строку")
                     .All(button => !button.Enabled);
                 var hotkeyFields = descendants
                     .OfType<HotkeyCaptureTextBox>()
@@ -5152,7 +5277,7 @@ var tests = new (string Name, Action Run)[]
                     .OfType<Label>()
                     .Any(label =>
                         label.Text ==
-                        $"Сборка: {AppVersionInfo.BuildLabel}");
+                        $"Сборка: {AppVersionInfo.ShortBuildLabel}");
                 var startMinimized = descendants
                     .OfType<CheckBox>()
                     .Single(checkBox =>
@@ -5225,7 +5350,7 @@ var tests = new (string Name, Action Run)[]
                     hasRedundantAccessButton,
                     hasAboutBuild,
                     CollectedStartMinimized:
-                        form.CollectSettings().StartMinimizedToTray,
+                        store.Current.StartMinimizedToTray,
                     hotkeyFields);
             }
             finally
@@ -5298,7 +5423,7 @@ var tests = new (string Name, Action Run)[]
         True(contract.GridContract, "all settings grids");
         True(
             contract.inactiveButtons,
-            "delete, edit, cancel and save buttons start disabled");
+            "delete and edit buttons start disabled");
         True(
             contract.hasStatisticsButton,
             "general settings expose local statistics");
@@ -5472,7 +5597,7 @@ var tests = new (string Name, Action Run)[]
                     .Where(control =>
                         control is Button ||
                         control is Label label &&
-                        label.Text == "Все изменения сохранены")
+                        label.Text == "Настройки сохраняются автоматически")
                     .Select(control =>
                         GetBoundsRelativeTo(control, footer))
                     .ToArray();
@@ -5772,7 +5897,7 @@ var tests = new (string Name, Action Run)[]
         Equal("Ctrl + F8", capture.CapturedText);
         True(capture.ReadOnly, "hotkey field is not freely editable");
     }),
-    ("Hotkey conflict blocks save and fixed key persists", () =>
+    ("Hotkey conflict leaves committed settings active and fixed key persists", () =>
     {
         var state = RunSta(() =>
         {
@@ -5804,9 +5929,7 @@ var tests = new (string Name, Action Run)[]
                 var fields = Descendants(form)
                     .OfType<HotkeyCaptureTextBox>()
                     .ToArray();
-                var save = Descendants(form)
-                    .OfType<Button>()
-                    .Single(button => button.Text == "Сохранить");
+                var initialSelection = store.Current.SelectionCorrectionHotkey;
 
                 InvokeNonPublic(fields[0], "OnEnter", EventArgs.Empty);
                 InvokeNonPublic(
@@ -5819,12 +5942,11 @@ var tests = new (string Name, Action Run)[]
                     "OnKeyDown",
                     new KeyEventArgs(Keys.F8));
 
-                var conflictBlocksSave = !save.Enabled;
-                var conflictStatus = Descendants(form)
-                    .OfType<Label>()
-                    .Any(label =>
-                        label.Text ==
-                        "Исправьте ошибки перед сохранением");
+                var conflictKeptPrevious = store.Current.SelectionCorrectionHotkey == initialSelection;
+                var darkTheme = Descendants(form).OfType<CheckBox>().Single(box => box.Text == "Тёмная тема");
+                darkTheme.Checked = true;
+                var otherEditSaved = store.Current.UseDarkTheme;
+                darkTheme.Checked = false;
                 var conflictFieldMarked =
                     fields.Any(field =>
                         field.BackColor == UiColors.ErrorSurface);
@@ -5834,23 +5956,13 @@ var tests = new (string Name, Action Run)[]
                     fields[1],
                     "OnKeyDown",
                     new KeyEventArgs(Keys.Control | Keys.F8));
-                var saveEnabledAfterFix = save.Enabled;
-                InvokeNonPublic(save, "OnClick", EventArgs.Empty);
-
-                var savedStatus = Descendants(form)
-                    .OfType<Label>()
-                    .Any(label =>
-                        label.Text ==
-                        "Все изменения сохранены");
-
-                return (
-                    conflictBlocksSave,
-                    conflictStatus,
-                    conflictFieldMarked,
-                    saveEnabledAfterFix,
-                    savedStatus,
-                    StoredManual: store.Current
-                        .ManualCorrectionHotkey);
+                var reloaded = new UserSettingsStore(diagnosticLog, directory).Current;
+                InvokeNonPublic(fields[1], "OnKeyDown", new KeyEventArgs(Keys.Escape));
+                True(fields[1].Gesture == reloaded.SelectionCorrectionHotkey,
+                    "Escape after committing a valid gesture must not display an old value");
+                return (conflictKeptPrevious, otherEditSaved, conflictFieldMarked,
+                    StoredManual: reloaded.ManualCorrectionHotkey,
+                    StoredSelection: reloaded.SelectionCorrectionHotkey);
             }
             finally
             {
@@ -5861,15 +5973,11 @@ var tests = new (string Name, Action Run)[]
             }
         });
 
-        True(state.conflictBlocksSave, "hotkey conflict blocks save");
-        True(state.conflictStatus, "hotkey conflict updates footer");
-        True(
-            state.conflictFieldMarked,
-            "conflicting hotkey field is marked");
-        True(
-            state.saveEnabledAfterFix,
-            "save enables after fixing hotkey conflict");
-        True(state.savedStatus, "successful save resets footer status");
+        True(state.conflictKeptPrevious, "hotkey conflict leaves the previous gesture active");
+        True(state.otherEditSaved, "hotkey conflicts do not block unrelated settings");
+        True(state.conflictFieldMarked, "conflicting hotkey field is marked");
+        True(state.StoredSelection.Matches(0x77, KeyboardModifiers.Control),
+            "correcting the conflict persists the new selection hotkey");
         True(
             state.StoredManual.Matches(
                 0x77,
@@ -6503,6 +6611,74 @@ var tests = new (string Name, Action Run)[]
             @"D:\Games\Overwatch\Overwatch.exe",
             state.CurrentExecutablePath ?? string.Empty);
     }),
+    ("Settings application profile reload keeps the precise pending executable", () =>
+    {
+        var state = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            var pending = new ForegroundApplicationIdentity(42, "Editor", @"C:\Beta\Editor.exe");
+            var other = new ForegroundApplicationIdentity(43, "Editor", @"C:\Stable\Editor.exe");
+            applications.AddDetectedApplication(pending, requiresDecision: true, select: true);
+            applications.AddDetectedApplication(other, requiresDecision: false);
+            applications.LoadApplications([new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)], []);
+            ForegroundApplicationIdentity? requested = null;
+            applications.AccessRequested += application => requested = application;
+            Descendants(applications).OfType<Button>().Single(button => button.Text == "Решить…").PerformClick();
+            var picker = Descendants(applications).OfType<ComboBox>()
+                .Single(combo => combo.AccessibleName != "Фильтр доступа");
+            var pendingPath = applications.CurrentExecutablePath;
+            var count = picker.Items.Count;
+            picker.SelectedIndex = picker.SelectedIndex == 0 ? 1 : 0;
+            return (pendingPath, requested, count, OtherPath: applications.CurrentExecutablePath);
+        });
+        Equal(@"C:\Beta\Editor.exe", state.pendingPath ?? string.Empty);
+        Equal(@"C:\Beta\Editor.exe", state.requested?.ExecutablePath ?? string.Empty);
+        EqualInt(2, state.count);
+        Equal(@"C:\Stable\Editor.exe", state.OtherPath ?? string.Empty);
+    }),
+    ("Settings application profile keeps an explicit block without an executable path", () =>
+    {
+        var access = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            applications.LoadApplications(
+                [new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)],
+                [new UnverifiedInputApplication("Editor", @"C:\Beta\Editor.exe", UnverifiedInputDecision.Blocked)]);
+            applications.SetUnverifiedInputDecision("Editor", null, UnverifiedInputDecision.Blocked);
+            return applications.UnverifiedInputApplications.Single();
+        });
+        EqualValue(UnverifiedInputDecision.Blocked, access.Decision);
+        True(access.ExecutablePath is null, "saving profiles would restore the previous executable scope");
+    }),
+    ("Settings application profile can replace a name-wide block with an explicitly chosen path", () =>
+    {
+        var state = RunSta(() =>
+        {
+            using var applications = new ApplicationsSettingsControl();
+            applications.LoadApplications(
+                [new ApplicationProfile("Editor", ApplicationCorrectionMode.Automatic)],
+                [new UnverifiedInputApplication("Editor", null, UnverifiedInputDecision.Blocked)]);
+            applications.AddDetectedApplication(new ForegroundApplicationIdentity(42, "Editor", @"C:\Beta\Editor.exe"),
+                requiresDecision: false, select: true);
+            var allowWasEnabled = false;
+            applications.ConfirmAccess = dialog =>
+            {
+                var allow = Descendants(dialog).OfType<Button>().Single(button => button.Text == "Разрешить");
+                allowWasEnabled = allow.Enabled;
+                if (allowWasEnabled)
+                {
+                    typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(allow, [EventArgs.Empty]);
+                }
+            };
+            var cell = Descendants(applications).OfType<DataGridView>().Single().Rows[0].Cells[2];
+            cell.Value = Enum.Parse(cell.Value!.GetType(), "Allow");
+            return (allowWasEnabled, Access: applications.UnverifiedInputApplications.SingleOrDefault());
+        });
+        True(state.allowWasEnabled, "the dialog should use the explicitly selected executable");
+        True(state.Access is { Decision: UnverifiedInputDecision.Allowed }, "the confirmed permission must be saved");
+        Equal(@"C:\Beta\Editor.exe", state.Access?.ExecutablePath ?? string.Empty);
+    }),
     ("Resolve action targets a pending application explicitly", () =>
     {
         var state = RunSta(() =>
@@ -6631,149 +6807,6 @@ var tests = new (string Name, Action Run)[]
             "scaled dialog controls stay inside the client area");
         EqualValue(UnverifiedInputChoice.Later, state.Choice);
     }),
-    ("Cancel changes reloads every settings editor", () =>
-    {
-        var canceled = RunSta(() =>
-        {
-            var directory = Path.Combine(
-                Path.GetTempPath(),
-                "LanguageSwitcher.Tests",
-                Guid.NewGuid().ToString("N"));
-
-            try
-            {
-                using var diagnosticLog = new DiagnosticLog(
-                    Path.Combine(directory, "logs"));
-                var store = new UserSettingsStore(
-                    diagnosticLog,
-                    directory);
-                store.Save(new LanguageSwitcherSettings
-                {
-                    DefaultMode =
-                        ApplicationCorrectionMode.Automatic,
-                    ApplicationProfiles =
-                    [
-                        new ApplicationProfile(
-                            "notepad",
-                            ApplicationCorrectionMode.ManualOnly)
-                    ],
-                    ExcludedWords = ["savedword"],
-                    UserRules =
-                    [
-                        new UserCorrectionRule(
-                            "savedsource",
-                            "savedreplacement")
-                    ]
-                });
-
-                using var tracker =
-                    new ForegroundApplicationTracker();
-                using var controller = new GlobalInputController(
-                    diagnosticLog,
-                    store,
-                    tracker);
-                using var form = new MainForm(
-                    diagnosticLog,
-                    controller,
-                    store,
-                    new AutoStartService(),
-                    tracker);
-
-                var grids = Descendants(form)
-                    .OfType<DataGridView>()
-                    .ToArray();
-                foreach (var grid in grids)
-                {
-                    grid.Rows[0].Selected = true;
-                    grid.CurrentCell = grid.Rows[0].Cells[0];
-                }
-
-                var editableInputs = Descendants(form)
-                    .OfType<TextBox>()
-                    .Where(input => !input.ReadOnly && input is not SearchTextBox)
-                    .ToArray();
-                editableInputs[0].Text = "draft";
-                Descendants(form)
-                    .OfType<RadioButton>()
-                    .Single(radio =>
-                        radio.Text.Contains(
-                            "Только ручное",
-                            StringComparison.Ordinal))
-                    .Checked = true;
-
-                var cancel = Descendants(form)
-                    .OfType<Button>()
-                    .Single(button =>
-                        button.Text == "Отменить изменения");
-                var cancelEnabledBeforeClick = cancel.Enabled;
-                InvokeNonPublic(
-                    cancel,
-                    "OnClick",
-                    EventArgs.Empty);
-
-                var footerButtonsDisabled = Descendants(form)
-                    .OfType<Button>()
-                    .Where(button => button.Text is
-                        "Отменить изменения" or "Сохранить")
-                    .All(button => !button.Enabled);
-                var validationMessagesCleared = Descendants(form)
-                    .OfType<Label>()
-                    .Where(label =>
-                        label.ForeColor == UiColors.Error)
-                    .All(label => label.Text.Length == 0);
-
-                return (
-                    Settings: form.CollectSettings(),
-                    SelectionsCleared:
-                        grids.All(grid =>
-                            grid.SelectedRows.Count == 0),
-                    InputsCleared:
-                        editableInputs.All(input =>
-                            input.Text.Length == 0),
-                    footerButtonsDisabled,
-                    validationMessagesCleared,
-                    cancelEnabledBeforeClick,
-                    Status: Descendants(form)
-                        .OfType<Label>()
-                        .Select(label => label.Text)
-                        .FirstOrDefault(text => text is
-                            "Все изменения сохранены" or
-                            "Есть несохранённые изменения" or
-                            "Исправьте ошибки перед сохранением")
-                        ?? "(статус отсутствует)");
-            }
-            finally
-            {
-                if (Directory.Exists(directory))
-                {
-                    Directory.Delete(directory, recursive: true);
-                }
-            }
-        });
-
-        EqualValue(
-            ApplicationCorrectionMode.Automatic,
-            canceled.Settings.DefaultMode);
-        EqualInt(1, canceled.Settings.ApplicationProfiles.Count);
-        EqualInt(1, canceled.Settings.ExcludedWords.Count);
-        EqualInt(1, canceled.Settings.UserRules.Count);
-        True(
-            canceled.cancelEnabledBeforeClick,
-            "cancel button enables after a settings change");
-        True(
-            canceled.SelectionsCleared,
-            "cancel clears all table selections");
-        True(
-            canceled.InputsCleared,
-            "cancel clears draft text fields");
-        True(
-            canceled.footerButtonsDisabled,
-            "cancel disables save controls");
-        True(
-            canceled.validationMessagesCleared,
-            "cancel clears validation messages");
-        Equal("Все изменения сохранены", canceled.Status);
-    }),
     ("Settings window restores saved dropdown values", () =>
     {
         var restored = RunSta(() =>
@@ -6815,7 +6848,10 @@ var tests = new (string Name, Action Run)[]
                     new AutoStartService(),
                     tracker);
 
-                return form.CollectSettings();
+                var general = Descendants(form).OfType<GeneralSettingsControl>().Single();
+                var hotkeys = Descendants(form).OfType<HotkeysSettingsControl>().Single();
+                return (general.DefaultMode, ManualCorrectionHotkey: hotkeys.ManualHotkey!,
+                    SelectionCorrectionHotkey: hotkeys.SelectionHotkey!);
             }
             finally
             {
@@ -6873,10 +6909,8 @@ var tests = new (string Name, Action Run)[]
                     new AutoStartService(), tracker);
                 var applications = Descendants(form)
                     .OfType<ApplicationsSettingsControl>().Single();
-                var save = Descendants(form).OfType<Button>()
-                    .Single(button => button.Text == "Сохранить");
-                var cancel = Descendants(form).OfType<Button>()
-                    .Single(button => button.Text == "Отменить изменения");
+                var saves = 0;
+                store.SettingsChanged += _ => saves++;
                 bool Has(string text) => Descendants(applications)
                     .OfType<Label>().Any(label => label.Text.Contains(
                         text, StringComparison.OrdinalIgnoreCase));
@@ -6895,19 +6929,16 @@ var tests = new (string Name, Action Run)[]
                 False(Has("разрешено"), "same name at another path does not inherit access");
                 True(Has("тип поля не определён"), "unresolved access shows the reason");
                 Equal(@"C:\Apps\Trusted.exe",
-                    form.CollectSettings().UnverifiedInputApplications.Single().ExecutablePath!);
+                    store.Current.UnverifiedInputApplications.Single().ExecutablePath!);
 
                 applications.AddDetectedApplication(app, false, select: true);
                 applications.AddCurrentProfile();
-                True(Has("общий") && Has("Только ручное исправление"),
-                    "draft profile does not look active");
-                InvokeNonPublic(cancel, "OnClick", EventArgs.Empty);
-                applications.AddDetectedApplication(app, false, select: true);
-                True(Has("общий"), "discarding the draft preserves the saved mode");
-                applications.AddCurrentProfile();
-                InvokeNonPublic(save, "OnClick", EventArgs.Empty);
                 True(Has("профиль") && Has("Автоматически исправлять"),
-                    "after saving the profile is shown as active");
+                    "the profile is active as soon as it is added");
+                EqualInt(1, saves);
+                EqualValue(ApplicationCorrectionMode.Automatic,
+                    new UserSettingsStore(log, directory).Current.ApplicationProfiles.Single(profile =>
+                        profile.ProcessName == app.ProcessName).Mode);
                 return true;
             }
             finally
@@ -6954,10 +6985,7 @@ var tests = new (string Name, Action Run)[]
 
                 var actionBounds = Descendants(form)
                     .OfType<Button>()
-                    .Where(button => button.Text is
-                        "Импорт и экспорт ▾" or
-                        "Отменить изменения" or
-                        "Сохранить")
+                    .Where(button => button.Text == "Импорт и экспорт ▾")
                     .Select(button => new
                     {
                         button.Text,
@@ -6976,7 +7004,7 @@ var tests = new (string Name, Action Run)[]
             }
         });
 
-        EqualInt(3, layout.actionBounds.Length);
+        EqualInt(1, layout.actionBounds.Length);
         foreach (var action in layout.actionBounds)
         {
             True(
@@ -7367,29 +7395,95 @@ var tests = new (string Name, Action Run)[]
         GreaterOrEqualInt(scaled.minimumHotkeyWidth, 175);
         GreaterOrEqualInt(scaled.CheckedCount, 19);
     }),
-    ("Second instance activates the primary instance", () =>
+    ("Second instance forwards manual requests but not a background startup", () =>
     {
         var instanceName =
             $"LanguageSwitcher.Tests.{Guid.NewGuid():N}";
+        using var activations = new System.Collections.Concurrent.BlockingCollection<LaunchIntent>();
         using var primary = new SingleInstanceCoordinator(instanceName);
         using var secondary = new SingleInstanceCoordinator(instanceName);
-        using var activationReceived = new ManualResetEventSlim();
 
         True(primary.IsPrimaryInstance, "first instance is primary");
         False(secondary.IsPrimaryInstance, "second instance is secondary");
 
-        primary.ActivationRequested += activationReceived.Set;
+        primary.ActivationRequested += activations.Add;
         primary.StartListening();
-        secondary.NotifyPrimaryInstance();
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent(["--autostart"]));
+        False(activations.TryTake(out _, 150), "background startup must not publish a window activation");
 
-        True(
-            activationReceived.Wait(TimeSpan.FromSeconds(2)),
-            "primary instance received activation");
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent(["--show-settings"]));
+        True(activations.TryTake(out var explicitIntent, 2000), "primary received an explicit shortcut request");
+        EqualValue(LaunchIntent.ShowSettings, explicitIntent);
+
+        secondary.NotifyPrimaryInstance(LanguageSwitcher.Program.GetLaunchIntent([]));
+        True(activations.TryTake(out var normalIntent, 2000), "primary received a legacy launch request");
+        EqualValue(LaunchIntent.Normal, normalIntent);
+    }),
+    ("Startup window suppresses early duplicate but allows explicit opening", () =>
+    {
+        var afterNineSeconds = TimeSpan.FromSeconds(9);
+        False(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, true, afterNineSeconds),
+            "duplicate observed during sign-in must stay in the tray");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.ShowSettings, true, afterNineSeconds),
+            "explicit shortcut opens immediately in the same interval");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, false, afterNineSeconds),
+            "do not block a normal activation after an initially visible start");
+        True(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Normal, true, TimeSpan.FromSeconds(20)),
+            "normal repeated launches still open a running app after the startup interval");
+        False(TrayApplicationContext.ShouldShowWindowForActivation(LaunchIntent.Background, true, TimeSpan.FromMinutes(1)),
+            "a marked background relaunch never opens settings");
     }),
     ("Input keyboard matrix covers Russian and Latin QWERTY keys", () =>
         InputScenarioMatrix.ValidateKeyboardMatrix()),
     ("Input numeric keypad preserves physical alternatives", () =>
         InputScenarioMatrix.ValidateNumericKeypad()),
+    ("Input direct replacement selects only loaded keyboard layouts", () =>
+    {
+        nint polish = 0x0415;
+        nint english = 0x0409;
+        nint russian = 0x0419;
+        var service = new KeyboardLayoutService();
+        service.GetLanguage(polish);
+
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Latin, [english, russian]) == english,
+            "an unloaded preference must yield to the available Latin layout");
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Latin, [english, russian, polish]) == polish,
+            "a loaded preference should keep priority");
+        True(service.ResolveLoadedLayout(KeyboardLanguage.Russian, [english, russian]) == russian,
+            "the Latin preference must not override Russian");
+        Throws<InvalidOperationException>(() => service.ResolveLoadedLayout(KeyboardLanguage.Latin, [russian]));
+    }),
+    ("Input rollover rechecks a confirmed focus promotion without weakening the boundary", () =>
+    {
+        var fallback = new InputFocusIdentity(1, 2, 3, "uia:runtime:fixture");
+        var promoted = fallback with { FocusId = "uia:auto:composer" };
+        var other = fallback with { FocusId = "uia:auto:other" };
+        var observed = new InputPrivacyResult(InputPrivacyState.Safe, promoted, "fixture");
+        var replay = new SpaceRolloverReplayCheck(fallback, _ => ValueTask.FromResult(observed));
+
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "a different id without proof must not release held input");
+        replay.UpdateAfterConfirmedPromotion(fallback, promoted);
+        True(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "the confirmed promotion must survive a repeat probe with no second proof");
+        replay.UpdateAfterConfirmedPromotion(fallback, other);
+        observed = observed with { FocusIdentity = other };
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "a stale promotion must not release held input into another field");
+        observed = observed with { State = InputPrivacyState.Password, FocusIdentity = promoted };
+        False(replay.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
+            "password classification must override a matching identity");
+    }),
+    ("Input rollover does not hold keys in an unverified allowed field", () =>
+    {
+        var knownField = new InputFocusIdentity(1, 2, 3, "uia:auto:composer");
+        var allowedWithoutProof = knownField with { FocusId = "allowed-native:1:2" };
+        True(SpaceRolloverReplayCheck.CanHoldInput(knownField), "verified fields still support fast input");
+        False(SpaceRolloverReplayCheck.CanHoldInput(allowedWithoutProof),
+            "permission by executable path does not prove which virtual field holds the input");
+    }),
+    ("Input numpad punctuation cannot become layout letters", () =>
+        InputScenarioMatrix.ValidateNumpadPunctuationRecognition()),
     ("Input Polish QWERTY and numpad stay in one bounded token", () =>
         InputScenarioMatrix.ValidatePolishAndNumpadBuffer()),
     ("Input layout letters never split a whole token", () =>
@@ -7405,6 +7499,8 @@ var tests = new (string Name, Action Run)[]
     ("Input controller keeps whole tokens across focus refresh", () =>
         InputScenarioMatrix.ValidateCompleteTokensAcrossFocusRefresh()),
     ("Input controller rejects word suffixes after focus identity churn", InputScenarioMatrix.ValidateFocusChurnCannotAnalyzeWordSuffix),
+    ("Input controller keeps a word when focus identity gains AutomationId", InputScenarioMatrix.ValidateFocusIdentityPromotionKeepsWord),
+    ("Input controller resets a word when focus identity promotion is unproven", InputScenarioMatrix.ValidateUnprovenFocusIdentityPromotionResetsWord),
     ("Input controller diagnoses continuity loss without recording field identity", InputScenarioMatrix.ValidateFocusContinuityDiagnostics),
     ("Input controller resumes after focus churn on a reliable boundary", InputScenarioMatrix.ValidateFocusChurnAtBoundaryRecovers),
     ("Input controller excludes user-protected short phrase prefixes", () =>
@@ -7941,8 +8037,8 @@ var tests = new (string Name, Action Run)[]
         Equal("Fresh", observed.Path.ToString());
         Equal("Injection", observed.FailureStage ?? string.Empty);
 
-        // An invalid virtual key fails before any native input is emitted.
-        // This exercises the real replay cleanup without touching user input.
+        // A release survives the focus-loss filter as well as ordinary replay.
+        // Its invalid virtual key fails before either branch can emit native input.
         var deferredType = typeof(KeyboardHook).GetNestedType(
             "DeferredKeyEvent", BindingFlags.NonPublic)!;
         var deferred = (System.Collections.IList)typeof(KeyboardHook)
@@ -7954,7 +8050,7 @@ var tests = new (string Name, Action Run)[]
                 () => true,
                 () => true,
                 () => deferred.Add(Activator.CreateInstance(
-                    deferredType, new object[] { uint.MaxValue, 0U, false, false })!),
+                    deferredType, new object[] { uint.MaxValue, 0U, false, true })!),
                 out observed));
         True(observed.Dispatched,
             "completed operation was lost after replay failure");
@@ -7971,8 +8067,9 @@ var tests = new (string Name, Action Run)[]
         using var hook = new KeyboardHook();
         using var expired = new ManualResetEventSlim();
         Exception? expirationFailure = null;
-        hook.BoundaryDecisionGateExpired += failure =>
+        hook.BoundaryDecisionGateFinished += (wasExpired, failure) =>
         {
+            if (!wasExpired) return;
             expirationFailure = failure;
             expired.Set();
         };
@@ -8450,6 +8547,33 @@ var tests = new (string Name, Action Run)[]
                 new CorrectionCandidate("привет", ' '),
                 out _),
             "the cycle must not cross input fields");
+    }),
+    ("Input manual cycle keeps the original keypad punctuation", () =>
+    {
+        var buffer = new AnalysisTokenBuffer();
+        foreach (var character in "k.,k") buffer.Append(character);
+        buffer.Append('.', literalPunctuation: true);
+        Equal("k.,k.", buffer.Complete(out var originalLiteralIndex) ?? string.Empty);
+
+        var focus = new InputFocusIdentity((nint)1, (nint)2, 3, "keypad-focus");
+        var original = new CorrectionCandidate("k.,k.", ' ');
+        var cycle = ManualCorrectionCycle.AfterCorrection(
+            focus, original, "люблю", alternateLiteralPunctuationIndex: originalLiteralIndex);
+        True(cycle.TryGetAlternate(
+            focus, new CorrectionCandidate("люблю", ' '), out var alternate, out _),
+            "manual cycle did not restore the typed word");
+
+        buffer.RestoreWord(alternate, cycle.AlternateLiteralPunctuationIndex, afterSpace: true);
+        buffer.ReopenAfterSpace(alternate);
+        Equal("k.,k.", buffer.Complete(out var restoredLiteralIndex) ?? string.Empty);
+        EqualInt(4, restoredLiteralIndex);
+    }),
+    ("Input keypad punctuation survives replacing the word beside it", () =>
+    {
+        EqualInt(4, CorrectionTextComposer.PreservePunctuationIndex("любл.", "любл", 4, 4));
+        EqualInt(4, CorrectionTextComposer.PreservePunctuationIndex("люблю.", "люблю", 4, 5));
+        EqualInt(0, CorrectionTextComposer.PreservePunctuationIndex(".люблю", "люблю", 4, 0));
+        EqualInt(-1, CorrectionTextComposer.PreservePunctuationIndex("люблю.", "люблю.", 4, 5));
     }),
     ("Input manual Break uses a physical alternative only without text direction", () =>
     {

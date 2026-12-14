@@ -270,31 +270,7 @@ internal sealed class PendingAccessRequestStore
     {
         try
         {
-            var directory = Path.GetDirectoryName(_path) ??
-                throw new InvalidDataException(
-                    "Не удалось определить папку нерешённых запросов.");
-            Directory.CreateDirectory(directory);
-            var temporaryPath = Path.Combine(
-                directory,
-                $"pending-access-{Guid.NewGuid():N}.tmp");
-            try
-            {
-                var json = JsonSerializer.Serialize(
-                    new PendingAccessFile(1, _requests),
-                    SerializerOptions);
-                File.WriteAllText(
-                    temporaryPath,
-                    json,
-                    new UTF8Encoding(false));
-                File.Move(temporaryPath, _path, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temporaryPath))
-                {
-                    File.Delete(temporaryPath);
-                }
-            }
+            AtomicJsonFile.Write(_path, new PendingAccessFile(1, _requests), SerializerOptions);
         }
         catch (Exception exception)
         {

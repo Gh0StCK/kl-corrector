@@ -13,4 +13,8 @@ public sealed record CorrectionRecord(
     DateTimeOffset CreatedAt,
     bool IsSoftLineBreak = false,
     bool IsUserRule = false,
-    bool IsPhraseCorrection = false);
+    bool IsPhraseCorrection = false)
+{
+    public int OriginalLiteralPunctuationIndex { get; init; } = -1;
+    public int ReplacementLiteralPunctuationIndex { get; init; } = -1;
+}

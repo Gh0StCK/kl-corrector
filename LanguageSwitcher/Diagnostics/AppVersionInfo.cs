@@ -10,6 +10,9 @@ internal static class AppVersionInfo
     public static string BuildLabel =>
         GetBuildLabel(Current);
 
+    public static string ShortBuildLabel =>
+        GetBuildLabel(Current, compact: true);
+
     public static string ProductVersion =>
         GetProductVersion(Current);
 
@@ -28,7 +31,7 @@ internal static class AppVersionInfo
         return assembly.GetName().Version?.ToString(3) ?? "unknown";
     }
 
-    internal static string GetBuildLabel(string displayVersion)
+    internal static string GetBuildLabel(string displayVersion, bool compact = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(displayVersion);
 
@@ -40,8 +43,8 @@ internal static class AppVersionInfo
         }
 
         var metadata = displayVersion[(metadataSeparator + 1)..];
-        var parts = metadata.Split('.', count: 2);
-        return parts.Length == 2
+        var parts = metadata.Split('.', count: compact ? 3 : 2);
+        return parts.Length >= 2
             ? $"{parts[0]} {parts[1]}"
             : metadata;
     }

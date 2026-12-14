@@ -8,6 +8,9 @@ namespace LanguageSwitcher;
 
 internal static class Program
 {
+    internal const string AutomaticStartupArgument = "--autostart";
+    private const string ShowSettingsArgument = "--show-settings";
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -16,7 +19,8 @@ internal static class Program
         // A late setup process may still own the gate. Recovery must not bypass it.
         if (recoveryRelaunch && !SpinWait.SpinUntil(() => !VerifiedUpdateInstaller.AutomaticInstallationInProgress(),
             TimeSpan.FromSeconds(30))) return;
-        using var installer = RunApplication(installerRelaunch || recoveryRelaunch, installerRelaunch && !recoveryRelaunch);
+        using var installer = RunApplication(installerRelaunch || recoveryRelaunch, installerRelaunch && !recoveryRelaunch,
+            GetLaunchIntent(args));
         if (installer is null) return;
         try { installer.Start(); }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
@@ -47,14 +51,27 @@ internal static class Program
         }
     }
 
-    private static VerifiedUpdateInstaller? RunApplication(bool skipAutomaticUpdate, bool installerRelaunch)
+    internal static LaunchIntent GetLaunchIntent(string[] args)
+    {
+        if (args.Contains(AutomaticStartupArgument, StringComparer.Ordinal) ||
+            args.Contains(VerifiedUpdateInstaller.SkipAutomaticUpdateArgument, StringComparer.Ordinal) ||
+            args.Contains(VerifiedUpdateInstaller.ResumeAfterFailedUpdateArgument, StringComparer.Ordinal))
+        {
+            return LaunchIntent.Background;
+        }
+
+        return args.Contains(ShowSettingsArgument, StringComparer.Ordinal)
+            ? LaunchIntent.ShowSettings : LaunchIntent.Normal;
+    }
+
+    private static VerifiedUpdateInstaller? RunApplication(bool skipAutomaticUpdate, bool installerRelaunch, LaunchIntent intent)
     {
         if (!installerRelaunch && VerifiedUpdateInstaller.AutomaticInstallationInProgress()) return null;
         using var singleInstance = new SingleInstanceCoordinator();
         if (!installerRelaunch && VerifiedUpdateInstaller.AutomaticInstallationInProgress()) return null;
         if (!singleInstance.IsPrimaryInstance)
         {
-            singleInstance.NotifyPrimaryInstance();
+            singleInstance.NotifyPrimaryInstance(intent);
             return null;
         }
 
@@ -65,7 +82,7 @@ internal static class Program
         try
         {
             using var applicationContext = new TrayApplicationContext(
-                crashReportCollector, skipAutomaticUpdate);
+                crashReportCollector, skipAutomaticUpdate, intent == LaunchIntent.ShowSettings);
 
             singleInstance.ActivationRequested +=
                 applicationContext.HandleExternalActivation;

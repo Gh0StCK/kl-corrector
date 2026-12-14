@@ -112,6 +112,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
 
     public event Action? Changed;
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? ConfirmRemoval { get; set; }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<UnverifiedInputDialog>? ConfirmAccess { get; set; }
+
     public event Action? AddProfileRequested;
 
     public event Action<ForegroundApplicationIdentity>? AccessRequested;
@@ -217,12 +223,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
             _grid.Rows.Clear();
             foreach (var profile in profiles)
             {
-                UpsertApplicationChoice(
-                    new ForegroundApplicationIdentity(
-                        0,
-                        profile.ProcessName,
-                        null),
-                    requiresDecision: false);
+                var name = LanguageSwitcherSettingsSnapshot.NormalizeApplication(profile.ProcessName);
+                if (!_applicationChoices.Any(choice => string.Equals(
+                        choice.Application.ProcessName, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    UpsertApplicationChoice(new ForegroundApplicationIdentity(0, profile.ProcessName, null), requiresDecision: false);
+                }
                 AddProfileRow(
                     profile.ProcessName,
                     profile.Mode);
@@ -491,7 +497,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
             {
                 state.ExecutablePath =
                     LanguageSwitcherSettingsSnapshot.NormalizeExecutablePath(
-                        executablePath) ?? state.ExecutablePath;
+                        executablePath);
                 row.Cells[0].ToolTipText =
                     state.ExecutablePath ?? string.Empty;
                 if (!state.HasProfile)
@@ -645,7 +651,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
             WrapContents = true,
             Margin = Padding.Empty
         };
@@ -773,7 +779,9 @@ internal sealed class ApplicationsSettingsControl : UserControl
         };
         _grid.CellValueChanged += (_, eventArgs) =>
         {
-            if (!_loading)
+            if (!_loading && eventArgs.ColumnIndex is 1 or 2 &&
+                eventArgs.RowIndex >= 0 && eventArgs.RowIndex < _grid.Rows.Count &&
+                _grid.Rows[eventArgs.RowIndex].Tag is ApplicationRowState)
             {
                 if (eventArgs.ColumnIndex == 1 &&
                     eventArgs.RowIndex >= 0 &&
@@ -795,10 +803,15 @@ internal sealed class ApplicationsSettingsControl : UserControl
                         AccessSelection.Allow &&
                     _accessBeforeEdit != AccessSelection.Allow)
                 {
+                    var executablePath = accessState.ExecutablePath ??
+                        (string.Equals(CurrentApplication, accessState.ProcessName, StringComparison.OrdinalIgnoreCase)
+                            ? CurrentExecutablePath
+                            : null);
                     using var dialog = new UnverifiedInputDialog(
                         $"{accessState.ProcessName}.exe",
-                        accessState.ExecutablePath);
-                    dialog.ShowDialog(FindForm());
+                        executablePath);
+                    if (ConfirmAccess is { } confirm) confirm(dialog);
+                    else dialog.ShowDialog(FindForm());
                     var replacement = dialog.Choice switch
                     {
                         UnverifiedInputChoice.Allow =>
@@ -807,7 +820,12 @@ internal sealed class ApplicationsSettingsControl : UserControl
                             AccessSelection.Block,
                         _ => _accessBeforeEdit
                     };
-                    if (replacement != AccessSelection.Allow)
+                    if (replacement == AccessSelection.Allow)
+                    {
+                        accessState.ExecutablePath = executablePath;
+                        _grid.Rows[eventArgs.RowIndex].Cells[0].ToolTipText = executablePath ?? string.Empty;
+                    }
+                    else
                     {
                         _loading = true;
                         try
@@ -1248,7 +1266,7 @@ internal sealed class ApplicationsSettingsControl : UserControl
         }
 
         var row = _grid.SelectedRows[0];
-        if (!HasSavedApplicationSettings(row))
+        if (!HasSavedApplicationSettings(row) || ConfirmRemoval?.Invoke() == false)
         {
             return;
         }

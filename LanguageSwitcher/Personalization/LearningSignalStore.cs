@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using LanguageSwitcher.Core.Correction;
 using LanguageSwitcher.Core.Recognition;
 using LanguageSwitcher.Diagnostics;
+using LanguageSwitcher.Settings;
 using LanguageSwitcher.Storage;
 
 namespace LanguageSwitcher.Personalization;
@@ -765,14 +766,6 @@ public sealed class LearningSignalStore
         }
         try
         {
-            var directory = Path.GetDirectoryName(LearningPath)
-                ?? throw new InvalidDataException(
-                    "Не удалось определить папку персонализации.");
-            Directory.CreateDirectory(directory);
-
-            var temporaryPath = Path.Combine(
-                directory,
-                $"learning-{Guid.NewGuid():N}.tmp");
             var document = new LearningDataDocument
             {
                 SchemaVersion = CurrentSchemaVersion,
@@ -783,23 +776,7 @@ public sealed class LearningSignalStore
                 LearnedReplacementDecisions =
                     snapshot.LearnedReplacementDecisions.ToList()
             };
-            var json = JsonSerializer.Serialize(document, SerializerOptions);
-
-            try
-            {
-                File.WriteAllText(
-                    temporaryPath,
-                    json,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                File.Move(temporaryPath, LearningPath, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temporaryPath))
-                {
-                    File.Delete(temporaryPath);
-                }
-            }
+            AtomicJsonFile.Write(LearningPath, document, SerializerOptions);
 
             LastError = null;
         }
@@ -1140,7 +1117,8 @@ public sealed class LearningSignalStore
             return null;
         }
 
-        var fileName = Path.GetFileNameWithoutExtension(application.Trim());
+        var fileName = LanguageSwitcherSettingsSnapshot.NormalizeApplication(
+            Path.GetFileName(application.Trim()));
         return string.IsNullOrWhiteSpace(fileName)
             ? null
             : fileName.ToLowerInvariant();

@@ -307,7 +307,7 @@ internal sealed class GeneralSettingsControl : UserControl
 
     private void OnValueChanged(object? sender, EventArgs eventArgs)
     {
-        if (!_loading)
+        if (!_loading && sender is not RadioButton { Checked: false })
         {
             Changed?.Invoke();
         }

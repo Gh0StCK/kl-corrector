@@ -19,6 +19,9 @@ public sealed record InputPrivacyResult(
     InputFocusIdentity? FocusIdentity,
     string Evidence)
 {
+    // The exact earlier observation that the UIA worker revalidated, not just its ID.
+    internal InputFocusIdentity? ContinuedFromUiAutomationFocus { get; init; }
+
     public static InputPrivacyResult Unknown(string evidence) =>
         new(InputPrivacyState.Unknown, null, evidence);
 

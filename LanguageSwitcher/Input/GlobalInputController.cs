@@ -116,8 +116,9 @@ public sealed partial class GlobalInputController : IDisposable
         _keyboardHook.KeyPressed += OnKeyPressed;
         _keyboardHook.ShouldStartBoundaryDecisionGate =
             ShouldStartBoundaryDecisionGate;
-        _keyboardHook.BoundaryDecisionGateExpired +=
-            OnBoundaryDecisionGateExpired;
+        _keyboardHook.CaptureSpaceRolloverReplayCheck = CaptureSpaceRolloverReplayCheck;
+        _keyboardHook.BoundaryDecisionGateFinished +=
+            OnBoundaryDecisionGateFinished;
         _keyboardHook.ReadInputContextGeneration =
             () => Volatile.Read(ref _inputBoundaryGeneration);
         _keyboardHook.DeferredInputDiscarded += count =>
@@ -283,8 +284,9 @@ public sealed partial class GlobalInputController : IDisposable
         _disposed = true;
         _keyboardHook.KeyPressed -= OnKeyPressed;
         _keyboardHook.ShouldStartBoundaryDecisionGate = null;
-        _keyboardHook.BoundaryDecisionGateExpired -=
-            OnBoundaryDecisionGateExpired;
+        _keyboardHook.CaptureSpaceRolloverReplayCheck = null;
+        _keyboardHook.BoundaryDecisionGateFinished -=
+            OnBoundaryDecisionGateFinished;
         _pointerHook.PointerPressed -= OnPointerPressed;
         _inputInjector.ClipboardRestoreFailed -=
             OnClipboardRestoreFailed;
@@ -398,7 +400,20 @@ public sealed partial class GlobalInputController : IDisposable
         virtualKeyCode == 0x20 ||
         IsSoftLineBreak(virtualKeyCode, modifiers);
 
-    private void OnBoundaryDecisionGateExpired(Exception? failure)
+    private SpaceRolloverReplayCheck? CaptureSpaceRolloverReplayCheck(KeyboardEvent keyboardEvent)
+    {
+        var expectedFocus = _automaticDecisionGateContext;
+        if (!_acceptInput || !AutomaticCorrectionsEnabled || expectedFocus is null ||
+            !SpaceRolloverReplayCheck.CanHoldInput(expectedFocus) ||
+            keyboardEvent.ForegroundProcessId == (uint)Environment.ProcessId ||
+            !InputContextTracker.MatchesNativeContext(keyboardEvent, expectedFocus))
+            return null;
+
+        return new SpaceRolloverReplayCheck(expectedFocus,
+            cancellationToken => _privacyGuard.CheckAsync(keyboardEvent, cancellationToken));
+    }
+
+    private void OnBoundaryDecisionGateFinished(bool expired, Exception? failure)
     {
         if (failure is not null)
         {
@@ -408,6 +423,7 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
+        if (!expired) return;
         _diagnosticLog.Verbose("BoundaryDecisionGateExpired", new
         {
             TimeoutMilliseconds =
@@ -446,6 +462,9 @@ public sealed partial class GlobalInputController : IDisposable
 
                     if (!IsInputEventFromCurrentRun(inputEvent))
                     {
+                        TraceEarlySpace(inputEvent.KeyboardEvent, SpaceTraceStage.StaleRun);
+                        if (inputEvent.KeyboardEvent is { IsSpaceRollover: true } staleSpace)
+                            _keyboardHook.DiscardSpaceRollover(staleSpace.BoundaryDecisionGateId);
                         continue;
                     }
 
@@ -500,22 +519,28 @@ public sealed partial class GlobalInputController : IDisposable
         if (keyboardEvent.ForegroundProcessId ==
             (uint)Environment.ProcessId)
         {
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.OwnApplication);
             ResetInputState("OwnApplication");
             return;
         }
 
         if (keyboardEvent.ForegroundWindow == nint.Zero)
         {
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.NoWindow);
             ResetInputState("NoForegroundWindow");
             return;
         }
 
-        if (keyboardEvent.IsRepeatedBoundary)
+        if (keyboardEvent.IsRepeatedBoundary ||
+            keyboardEvent.IsSpaceRollover && keyboardEvent.BoundaryDecisionGateId == 0)
         {
-            ResetInputState("RepeatedBoundaryKey");
+            var reason = keyboardEvent.IsRepeatedBoundary ? "RepeatedBoundaryKey" : "SpaceRolloverNotProtected";
+            TraceEarlySpace(keyboardEvent, keyboardEvent.IsRepeatedBoundary
+                ? SpaceTraceStage.RepeatedBoundary : SpaceTraceStage.RolloverNotProtected);
+            ResetInputState(reason);
             _diagnosticLog.Info("AutomaticCorrectionSkipped", new
             {
-                Reason = "RepeatedBoundaryKey",
+                Reason = reason,
                 keyboardEvent.VirtualKeyCode
             });
             return;
@@ -536,6 +561,7 @@ public sealed partial class GlobalInputController : IDisposable
         if (keyboardEvent.HotkeyCommand == HotkeyCommand.None &&
             (keyboardEvent.Modifiers & shortcutModifiers) != 0)
         {
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.Shortcut);
             InvalidateTransientCorrectionsForUserInput(
                 keyboardEvent.VirtualKeyCode);
             LogBufferReset("KeyboardShortcut");
@@ -545,30 +571,49 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
+#if SPACE_TRACE
+        var spaceWithoutContext = _incompleteTokenSuppressed ? SpaceTraceStage.IncompleteWord : SpaceTraceStage.EmptyWord;
+#endif
         if (TryHandleContextFreeKey(keyboardEvent))
         {
+#if SPACE_TRACE
+            TraceEarlySpace(keyboardEvent, spaceWithoutContext);
+#endif
             return;
         }
 
         var privacyResult = await CheckInputContextAsync(keyboardEvent);
         if (privacyResult is null)
         {
+            if (keyboardEvent.IsSpaceRollover) _keyboardHook.DiscardSpaceRollover(keyboardEvent.BoundaryDecisionGateId);
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.PrivacyRejected);
             ObserveUnprocessedInput(keyboardEvent);
             return;
         }
 
         if (!IsInputEventFromCurrentRun(inputEvent))
         {
+            if (keyboardEvent.IsSpaceRollover) _keyboardHook.DiscardSpaceRollover(keyboardEvent.BoundaryDecisionGateId);
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.StaleRun);
             ResetInputState("StaleInputEvent");
             return;
         }
 
+#if SPACE_TRACE
+        if (privacyResult.FocusIdentity!.FocusId.StartsWith("allowed-native:", StringComparison.Ordinal))
+            TraceEarlySpace(keyboardEvent, SpaceTraceStage.UnverifiedField);
+        else
+            keyboardEvent = _diagnosticLog.StartVerifiedSpaceTrace(keyboardEvent);
+#endif
         var previousFocusIdentity = _inputContextTracker.Current;
         var contextObservation = _inputContextTracker.Observe(
             keyboardEvent,
-            privacyResult.FocusIdentity!);
+            privacyResult.FocusIdentity!,
+            privacyResult.ContinuedFromUiAutomationFocus);
         if (contextObservation == InputContextObservation.Invalid)
         {
+            if (keyboardEvent.IsSpaceRollover) _keyboardHook.DiscardSpaceRollover(keyboardEvent.BoundaryDecisionGateId);
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.FocusMismatch);
             ResetInputState("PrivacyContextMismatch");
             _diagnosticLog.Warning("InputContextRejected", new
             {
@@ -581,8 +626,26 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
+        if (contextObservation == InputContextObservation.Promoted &&
+            keyboardEvent.IsSpaceRollover && previousFocusIdentity is not null)
+        {
+            _keyboardHook.UpdateSpaceRolloverAfterConfirmedPromotion(
+                keyboardEvent.BoundaryDecisionGateId, previousFocusIdentity, privacyResult.FocusIdentity!);
+        }
+
+        if (contextObservation == InputContextObservation.Promoted &&
+            (_wordBuffer.HasContent || _analysisTokenBuffer.CurrentToken.Length > 0))
+        {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.FocusPromoted);
+            _diagnosticLog.Info("InputFocusIdentityPromoted");
+        }
+
         if (contextObservation == InputContextObservation.Changed)
         {
+            if (keyboardEvent.IsSpaceRollover && previousFocusIdentity is not null)
+                _keyboardHook.DiscardSpaceRollover(keyboardEvent.BoundaryDecisionGateId);
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.FocusChanged,
+                tokenLength: _analysisTokenBuffer.CurrentToken.Length);
             var bufferedLength = _wordBuffer.CurrentWordLength;
             var analysisLength = _analysisTokenBuffer.CurrentToken.Length;
             ResetBufferedInput("InputFocusChanged");
@@ -610,6 +673,7 @@ public sealed partial class GlobalInputController : IDisposable
         if (keyboardEvent.HotkeyCommand ==
             HotkeyCommand.ManualCorrection)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.ConsumedAsControl);
             _shortPhraseBuffer.Reset();
             if (ShouldTryAutomaticUndoBeforeManualCorrection(
                     keyboardEvent.HotkeyCommand,
@@ -630,6 +694,7 @@ public sealed partial class GlobalInputController : IDisposable
         if (keyboardEvent.HotkeyCommand ==
             HotkeyCommand.SelectionCorrection)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.ConsumedAsControl);
             _shortPhraseBuffer.Reset();
             await CorrectSelectedTextAsync(
                 keyboardEvent,
@@ -639,6 +704,7 @@ public sealed partial class GlobalInputController : IDisposable
 
         if (ShouldSuppressIncompleteToken(keyboardEvent))
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.IncompleteWord);
             return;
         }
 
@@ -670,10 +736,7 @@ public sealed partial class GlobalInputController : IDisposable
                     {
                         // Both buffers must describe the same on-screen word
                         // after its only trailing space has been removed.
-                        foreach (var letter in _wordBuffer.CurrentWord)
-                        {
-                            _analysisTokenBuffer.Append(letter);
-                        }
+                        _analysisTokenBuffer.ReopenAfterSpace(_wordBuffer.CurrentWord);
                     }
                     else
                     {
@@ -734,6 +797,7 @@ public sealed partial class GlobalInputController : IDisposable
                 out var physicalAlternative,
                 out var physicalDirection))
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.UnsupportedKey);
             LogBufferReset($"UnsupportedKey:{keyboardEvent.VirtualKeyCode}");
             _wordBuffer.Reset();
             _analysisTokenBuffer.Reset();
@@ -755,6 +819,7 @@ public sealed partial class GlobalInputController : IDisposable
             }
             else
             {
+                _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.ManualMode);
                 _analysisTokenBuffer.Reset();
                 _shortPhraseBuffer.Reset();
             }
@@ -763,7 +828,9 @@ public sealed partial class GlobalInputController : IDisposable
 
         if (automaticMode)
         {
-            _analysisTokenBuffer.Append(character);
+            _analysisTokenBuffer.Append(character,
+                literalPunctuation: KeyboardCharacterTranslator.IsNumpadOperator(
+                    keyboardEvent.VirtualKeyCode));
         }
 
         var isNumericDecimal =
@@ -860,19 +927,26 @@ public sealed partial class GlobalInputController : IDisposable
         var recordManualLearning = false;
         var conversionAvailable = false;
         var learningReplacement = string.Empty;
+        var originalLiteralPunctuationIndex = candidateSource == "CaretWord"
+            ? -1
+            : _analysisTokenBuffer.GetLiteralPunctuationIndex(
+                candidate.Text.Length, candidate.TrailingCharacter == ' ');
+        var replacementLiteralPunctuationIndex = -1;
         string replacement;
 
-        if (_manualCorrectionCycle?.TryGetAlternate(
+        if (_manualCorrectionCycle is { } manualCycle && manualCycle.TryGetAlternate(
                 _inputContextTracker.Current,
                 candidate,
                 out var alternate,
-                out var alternateLayout) == true)
+                out var alternateLayout))
         {
             replacement = alternate;
             targetLanguage = alternateLayout != KeyboardLanguage.Unknown
                 ? alternateLayout
                 : ToKeyboardLanguage(DetectLanguage(replacement));
             correctionSource = "ManualCycle";
+            replacementLiteralPunctuationIndex =
+                manualCycle.AlternateLiteralPunctuationIndex;
         }
         else if (_settingsStore.Current.UserPolicy.TryGetReplacement(
                 candidate.Text,
@@ -897,6 +971,8 @@ public sealed partial class GlobalInputController : IDisposable
                 candidate.Text,
                 manualCore,
                 coreUserReplacement);
+            replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+                candidate.Text, manualCore, coreUserReplacement.Length, originalLiteralPunctuationIndex);
             targetLanguage = ToKeyboardLanguage(
                 DetectLanguage(coreUserReplacement));
             correctionSource = "UserRule";
@@ -909,6 +985,7 @@ public sealed partial class GlobalInputController : IDisposable
         {
             _manualCorrectionCycle = null;
             replacement = physicalReplacement;
+            replacementLiteralPunctuationIndex = originalLiteralPunctuationIndex;
             targetLanguage = physicalTargetLanguage;
             correctionSource = "PhysicalKey";
             conversionAvailable = true;
@@ -917,6 +994,8 @@ public sealed partial class GlobalInputController : IDisposable
         {
             _manualCorrectionCycle = null;
             var replacementCore = _layoutMapper.ConvertLayout(manualCore);
+            replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+                candidate.Text, manualCore, replacementCore.Length, originalLiteralPunctuationIndex);
             replacement = string.Equals(
                 manualCore,
                 candidate.Text,
@@ -1025,9 +1104,17 @@ public sealed partial class GlobalInputController : IDisposable
             }
 
             _wordBuffer.ApplyCorrection(candidate, replacement);
-            _analysisTokenBuffer.Reset();
-            foreach (var letter in _wordBuffer.CurrentWord)
-                _analysisTokenBuffer.Append(letter);
+            if (candidate.TrailingCharacter is null or ' ')
+            {
+                _analysisTokenBuffer.RestoreWord(
+                    replacement,
+                    replacementLiteralPunctuationIndex,
+                    afterSpace: candidate.TrailingCharacter == ' ');
+            }
+            else
+            {
+                _analysisTokenBuffer.Reset();
+            }
             if (recordManualLearning)
             {
                 RecordManualCorrectionLearning(
@@ -1040,7 +1127,8 @@ public sealed partial class GlobalInputController : IDisposable
                 candidate,
                 replacement,
                 targetLanguage,
-                sourceKeyboardLanguage);
+                sourceKeyboardLanguage,
+                originalLiteralPunctuationIndex);
             InvalidateUndo("ManualCorrection");
             LastCorrectionChanged?.Invoke(
                 $"{candidate.Text} → {replacement}");
@@ -1148,26 +1236,19 @@ public sealed partial class GlobalInputController : IDisposable
             return;
         }
 
-        var direction =
-            _layoutMapper.DetectDirection(selection.Text);
-        if (direction == LayoutConversionDirection.None)
+        var replacement = _layoutMapper.ConvertSelection(selection.Text, out var direction);
+        var changed = !string.Equals(selection.Text, replacement, StringComparison.Ordinal);
+        if (changed || direction != LayoutConversionDirection.None)
         {
-            StatusChanged?.Invoke(
-                "В выделении нет русского или английского текста.");
-            return;
+            _diagnosticLog.RecognitionJournal.RecordReplacement(
+                "Selection", selection.Text, replacement, 0, selection.Evidence);
         }
 
-        var replacement =
-            _layoutMapper.ConvertLayout(selection.Text);
-        _diagnosticLog.RecognitionJournal.RecordReplacement(
-            "Selection", selection.Text, replacement, 0, selection.Evidence);
-        if (string.Equals(
-                selection.Text,
-                replacement,
-                StringComparison.Ordinal))
+        if (!changed)
         {
-            StatusChanged?.Invoke(
-                "Выделенный текст нельзя преобразовать.");
+            StatusChanged?.Invoke(direction == LayoutConversionDirection.None
+                ? "В выделении нет текста или числа, которое можно исправить."
+                : "Выделенный текст нельзя преобразовать.");
             return;
         }
 
@@ -1307,13 +1388,15 @@ public sealed partial class GlobalInputController : IDisposable
         bool allowAutomaticCorrection,
         bool preserveSoftLineBreak = false)
     {
-        var token = _analysisTokenBuffer.Complete();
+        var token = _analysisTokenBuffer.Complete(out var literalPunctuationIndex);
         if (token is null)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.EmptyWord);
             _shortPhraseBuffer.Reset();
             return;
         }
 
+        var hasLiteralPunctuation = literalPunctuationIndex >= 0;
         var settings = _settingsStore.Current;
         var preferredLanguage = _recognitionContext.PreferredLanguage;
         var analysisStartedAt = _diagnosticLog.RecognitionJournal.Enabled
@@ -1321,13 +1404,14 @@ public sealed partial class GlobalInputController : IDisposable
         var baseDecision = _decisionEngine.Evaluate(
             token,
             settings.UserPolicy,
-            preferredLanguage);
+            preferredLanguage,
+            hasLiteralPunctuation);
         var shortPhrasePrefix = settings.EnableShortPhraseCorrection
             ? _shortPhraseBuffer.CompleteToken(
                 token,
                 trailingCharacter,
-                suppressPhrase: baseDecision.Classification.Kind ==
-                    TokenKind.UserExcludedWord)
+                suppressPhrase: hasLiteralPunctuation ||
+                    baseDecision.Classification.Kind == TokenKind.UserExcludedWord)
             : null;
         if (!settings.EnableShortPhraseCorrection)
         {
@@ -1336,7 +1420,8 @@ public sealed partial class GlobalInputController : IDisposable
 
         string? processName = null;
         var decision = baseDecision;
-        if (_learnedCorrectionResolver.HasCandidate(baseDecision))
+        if ((!hasLiteralPunctuation || baseDecision.Original.All(char.IsLetter)) &&
+            _learnedCorrectionResolver.HasCandidate(baseDecision))
         {
             processName = GetProcessName(
                 keyboardEvent.ForegroundProcessId);
@@ -1357,6 +1442,9 @@ public sealed partial class GlobalInputController : IDisposable
             shortPhrasePrefix?.ShortWords.Count ?? 0,
             analysisMicroseconds: analysisStartedAt == 0 ? 0 :
                 ElapsedMicroseconds(analysisStartedAt));
+
+        _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.Analyzed,
+            token.Length, decision.Action, decision.Classification.Kind);
 
         _diagnosticLog.Verbose("RecognitionAnalysisCompleted", new
         {
@@ -1396,6 +1484,7 @@ public sealed partial class GlobalInputController : IDisposable
 
         if (!AutomaticCorrectionsEnabled)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.AutomaticPaused);
             _shortPhraseBuffer.Reset();
             _diagnosticLog.Info("AutomaticCorrectionSkipped", new
             {
@@ -1414,6 +1503,7 @@ public sealed partial class GlobalInputController : IDisposable
                 decision.TargetLanguage,
                 processName))
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.LearningSuppression);
             _shortPhraseBuffer.Reset();
             _diagnosticLog.Info("AutomaticCorrectionSkipped", new
             {
@@ -1427,6 +1517,7 @@ public sealed partial class GlobalInputController : IDisposable
         if (_settingsStore.Current.GetApplicationMode(processName) ==
             ApplicationCorrectionMode.ManualOnly)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.ManualMode);
             _shortPhraseBuffer.Reset();
             _diagnosticLog.Info("AutomaticCorrectionSkipped", new
             {
@@ -1448,6 +1539,7 @@ public sealed partial class GlobalInputController : IDisposable
 
         if (!allowAutomaticCorrection || !trailingCharacter.HasValue)
         {
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.NotCorrectionBoundary);
             _shortPhraseBuffer.Reset();
             _diagnosticLog.Info("AutomaticCorrectionSkipped", new
             {
@@ -1464,7 +1556,8 @@ public sealed partial class GlobalInputController : IDisposable
             decision,
             keyboardEvent,
             inputEvent,
-            phraseCorrection);
+            phraseCorrection,
+            literalPunctuationIndex);
     }
 
     private async Task ApplyAutomaticCorrectionAsync(
@@ -1473,14 +1566,18 @@ public sealed partial class GlobalInputController : IDisposable
         CorrectionDecision decision,
         KeyboardEvent keyboardEvent,
         InputStreamEvent? inputEvent,
-        ShortPhraseCorrection? phraseCorrection)
+        ShortPhraseCorrection? phraseCorrection,
+        int literalPunctuationIndex)
     {
+        _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.BeforeInjection);
         if (!await CanInjectAsync(
                 keyboardEvent,
                 inputEvent,
                 _inputContextTracker.Current,
                 "AutomaticCorrection"))
         {
+            if (keyboardEvent.IsSpaceRollover) _keyboardHook.DiscardSpaceRollover(keyboardEvent.BoundaryDecisionGateId);
+            _diagnosticLog.TraceSpace(keyboardEvent, SpaceTraceStage.InjectionPrivacyRejected);
             _diagnosticLog.Warning("AutomaticCorrectionSkipped", new
             {
                 Reason = "InputContextNotSafe"
@@ -1495,6 +1592,8 @@ public sealed partial class GlobalInputController : IDisposable
             token,
             decision.Original,
             decision.Replacement);
+        var replacementLiteralPunctuationIndex = CorrectionTextComposer.PreservePunctuationIndex(
+            token, decision.Original, decision.Replacement.Length, literalPunctuationIndex);
         var originalCorrectionText =
             phraseCorrection?.OriginalText ?? token;
         var replacementCorrectionText =
@@ -1549,6 +1648,7 @@ public sealed partial class GlobalInputController : IDisposable
 
             if (!injected)
             {
+                TraceSpaceTransaction(keyboardEvent, SpaceTraceStage.InjectionRejected, transaction);
                 _wordBuffer.Reset();
                 _analysisTokenBuffer.Reset();
                 _shortPhraseBuffer.Reset();
@@ -1577,7 +1677,11 @@ public sealed partial class GlobalInputController : IDisposable
                 keyboardEvent.InputTargetWindow,
                 DateTimeOffset.Now,
                 IsUserRule: IsUserRule(decision),
-                IsPhraseCorrection: phraseCorrection is not null));
+                IsPhraseCorrection: phraseCorrection is not null)
+            {
+                OriginalLiteralPunctuationIndex = literalPunctuationIndex,
+                ReplacementLiteralPunctuationIndex = replacementLiteralPunctuationIndex
+            });
 
             var originalCandidate = new CorrectionCandidate(
                 token,
@@ -1585,12 +1689,15 @@ public sealed partial class GlobalInputController : IDisposable
             _wordBuffer.ApplyCorrection(
                 originalCandidate,
                 replacementToken);
-            _analysisTokenBuffer.Reset();
+            _analysisTokenBuffer.RestoreWord(replacementToken, replacementLiteralPunctuationIndex,
+                afterSpace: true);
             _shortPhraseBuffer.Reset();
             RememberManualCorrectionCycle(
                 originalCandidate,
-                replacementToken);
+                replacementToken,
+                alternateLiteralPunctuationIndex: literalPunctuationIndex);
 
+            TraceSpaceTransaction(keyboardEvent, SpaceTraceStage.InjectionCompleted, transaction);
             _diagnosticLog.Info("AutomaticCorrectionCompleted", new
             {
                 OperationId = operationId,
@@ -1620,6 +1727,7 @@ public sealed partial class GlobalInputController : IDisposable
         }
         catch (Exception exception)
         {
+            TraceSpaceTransaction(keyboardEvent, SpaceTraceStage.InjectionFailed, transaction);
             _wordBuffer.Reset();
             _analysisTokenBuffer.Reset();
             _shortPhraseBuffer.Reset();
@@ -1917,9 +2025,12 @@ public sealed partial class GlobalInputController : IDisposable
                 _wordBuffer.ApplyCorrection(
                     replacementCandidate,
                     correction.OriginalToken);
+                _analysisTokenBuffer.RestoreWord(correction.OriginalToken,
+                    correction.OriginalLiteralPunctuationIndex, afterSpace: true);
                 RememberManualCorrectionCycle(
                     replacementCandidate,
-                    correction.OriginalToken);
+                    correction.OriginalToken,
+                    alternateLiteralPunctuationIndex: correction.ReplacementLiteralPunctuationIndex);
             }
 
             _diagnosticLog.Info("AutomaticCorrectionUndoCompleted", new
@@ -2007,8 +2118,22 @@ public sealed partial class GlobalInputController : IDisposable
         if (!_events.Writer.TryWrite(inputEvent))
         {
             Interlocked.Decrement(ref _queuedInputEventCount);
+            TraceEarlySpace(inputEvent.KeyboardEvent, SpaceTraceStage.QueueRejected);
         }
     }
+
+    [Conditional("SPACE_TRACE")]
+    private void TraceEarlySpace(KeyboardEvent? keyboardEvent, SpaceTraceStage stage)
+    {
+        if (_blockedContextKey?.StartsWith("PasswordField:", StringComparison.Ordinal) != true)
+            _diagnosticLog.CountUnverifiedSpace(keyboardEvent, stage);
+    }
+
+    [Conditional("SPACE_TRACE")]
+    private void TraceSpaceTransaction(KeyboardEvent keyboardEvent, SpaceTraceStage stage,
+        InputTransactionObservation transaction) =>
+        _diagnosticLog.TraceSpace(keyboardEvent, stage, packetAccepted: transaction.InputPacketAccepted,
+            transactionPath: transaction.Path, failureStage: transaction.FailureStage);
 
     private void ObserveInputBacklogAfterDequeue()
     {
@@ -2116,6 +2241,10 @@ public sealed partial class GlobalInputController : IDisposable
 
         bool CanStartWithoutBoundaryGate()
         {
+            // A rollover letter may have reached the editor once its gate
+            // ended, even if its replay has not yet been observed here.
+            if (keyboardEvent.IsSpaceRollover) return false;
+
             lock (_inputFence)
             {
                 if (inputEvent is null)
@@ -2445,7 +2574,8 @@ public sealed partial class GlobalInputController : IDisposable
         CorrectionCandidate previousCandidate,
         string replacement,
         KeyboardLanguage replacementLayout = KeyboardLanguage.Unknown,
-        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown)
+        KeyboardLanguage originalLayout = KeyboardLanguage.Unknown,
+        int alternateLiteralPunctuationIndex = -1)
     {
         _manualCorrectionCycle = _inputContextTracker.Current is
         { } focusIdentity
@@ -2454,7 +2584,8 @@ public sealed partial class GlobalInputController : IDisposable
                 previousCandidate,
                 replacement,
                 replacementLayout,
-                originalLayout)
+                originalLayout,
+                alternateLiteralPunctuationIndex)
             : null;
     }
 

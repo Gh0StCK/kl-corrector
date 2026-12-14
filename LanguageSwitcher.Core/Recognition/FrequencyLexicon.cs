@@ -27,24 +27,21 @@ public sealed class FrequencyLexicon
             StringComparer.Ordinal);
         string? line;
         var lineNumber = 0;
+        Span<Range> fields = stackalloc Range[3];
 
         while ((line = reader.ReadLine()) is not null)
         {
             lineNumber++;
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+            var trimmed = line.AsSpan().Trim();
+            if (trimmed.IsEmpty || trimmed[0] == '#')
             {
                 continue;
             }
 
-            var parts = trimmed.Split(
-                [' ', '\t'],
-                StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2 ||
-                parts[0].Length == 0 ||
-                parts[0].Any(character => !char.IsLetter(character)) ||
+            if (trimmed.SplitAny(fields, " \t", StringSplitOptions.RemoveEmptyEntries) != 2 ||
+                !IsWord(trimmed[fields[0]]) ||
                 !double.TryParse(
-                    parts[1],
+                    trimmed[fields[1]],
                     NumberStyles.Float,
                     CultureInfo.InvariantCulture,
                     out var frequency) ||
@@ -56,7 +53,7 @@ public sealed class FrequencyLexicon
                     $"{lineNumber}: {line}");
             }
 
-            var word = parts[0].ToLowerInvariant();
+            var word = trimmed[fields[0]].ToString().ToLowerInvariant();
             if (!frequencies.TryAdd(word, frequency))
             {
                 throw new InvalidDataException(
@@ -95,5 +92,18 @@ public sealed class FrequencyLexicon
         ArgumentNullException.ThrowIfNull(normalizedWord);
 
         return _scores.TryGetValue(normalizedWord, out var score) ? score : 0;
+    }
+
+    private static bool IsWord(ReadOnlySpan<char> word)
+    {
+        foreach (var character in word)
+        {
+            if (!char.IsLetter(character))
+            {
+                return false;
+            }
+        }
+
+        return !word.IsEmpty;
     }
 }

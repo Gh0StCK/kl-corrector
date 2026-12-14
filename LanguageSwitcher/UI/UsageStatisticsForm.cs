@@ -9,7 +9,7 @@ internal sealed class UsageStatisticsForm : Form
     private readonly ComboBox _period = new();
     private readonly CheckBox _collectionEnabled = new();
     private readonly Label _updatedAt = new();
-    private readonly TabControl _metricTabs = new();
+    private readonly TabControl _metricTabs = new MetricTabControl();
     private readonly DataGridView _grid = new();
     private readonly Label _metricExplanation = UiControlFactory.CreateHelpLabel(string.Empty);
     private readonly SettingsButton _clear = new("Очистить статистику…", danger: true, glyph: DialogGlyphs.Delete);
@@ -365,6 +365,39 @@ internal sealed class UsageStatisticsForm : Form
         }
 
         e.DrawFocusRectangle();
+    }
+
+    private sealed class MetricTabControl : TabControl
+    {
+        protected override void WndProc(ref Message message)
+        {
+            const int wmPaint = 0x000F;
+            const int wmPrint = 0x0317;
+            const long printClient = 0x00000004;
+            base.WndProc(ref message);
+            if (message.Msg != wmPaint && (message.Msg != wmPrint || (message.LParam.ToInt64() & printClient) == 0))
+                return;
+            if (!UiAppearance.UseDarkTheme || SystemInformation.HighContrast || !IsHandleCreated || TabCount == 0)
+                return;
+
+            var client = ClientRectangle;
+            var right = client.Left;
+            for (var index = 0; index < TabCount; index++)
+            {
+                var tab = GetTabRect(index);
+                // Leave native scrolling buttons alone if the tabs overflow.
+                if (!client.Contains(tab)) return;
+                right = Math.Max(right, tab.Right);
+            }
+
+            var bottom = Math.Min(DisplayRectangle.Top, client.Bottom);
+            if (right >= client.Right || bottom <= client.Top) return;
+
+            // OwnerDrawFixed draws individual tabs; Windows still paints this unused band.
+            using var graphics = message.WParam == nint.Zero ? CreateGraphics() : Graphics.FromHdc(message.WParam);
+            using var background = new SolidBrush(UiColors.DialogCanvas);
+            graphics.FillRectangle(background, Rectangle.FromLTRB(right, client.Top, client.Right, bottom));
+        }
     }
 
     private void ConfigureGrid()

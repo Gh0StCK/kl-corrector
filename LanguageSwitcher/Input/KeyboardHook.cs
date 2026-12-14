@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using LanguageSwitcher.Input.Privacy;
 using LanguageSwitcher.Layout;
 
 namespace LanguageSwitcher.Input;
@@ -42,11 +43,13 @@ public sealed class KeyboardHook : IDisposable
     private const uint PmNoRemove = 0x0000;
 
     internal const int BoundaryDecisionGateTimeoutMilliseconds = 20;
+    private static readonly TimeSpan SpaceRolloverReplayCheckTimeout = TimeSpan.FromMilliseconds(100);
 
     private const int VkShift = 0x10;
     private const int VkControl = 0x11;
     private const int VkMenu = 0x12;
     private const int VkCapital = 0x14;
+    private const uint VkSpace = 0x20;
     private const int VkLeftWindows = 0x5B;
     private const int VkRightWindows = 0x5C;
 
@@ -64,6 +67,9 @@ public sealed class KeyboardHook : IDisposable
     private uint _hookThreadId;
     private Exception? _hookThreadFailure;
     private bool _deferPhysicalInput;
+    private bool _observeDeferredSpaceRollover;
+    private SpaceRolloverReplayCheck? _spaceRolloverReplayCheck;
+    private volatile bool _spaceObservedWhileHeld;
     private KeyboardLayoutService.ActiveKeyboardContext _deferredInputContext;
     private long _deferredInputGeneration;
     private bool _deferredInputCancelled;
@@ -83,9 +89,10 @@ public sealed class KeyboardHook : IDisposable
 
     public event Action<KeyboardEvent>? KeyPressed;
 
-    internal event Action<Exception?>? BoundaryDecisionGateExpired;
+    internal event Action<bool, Exception?>? BoundaryDecisionGateFinished;
     internal event Action<int>? DeferredInputDiscarded;
     internal Func<long>? ReadInputContextGeneration { get; set; }
+    internal Func<KeyboardEvent, SpaceRolloverReplayCheck?>? CaptureSpaceRolloverReplayCheck { get; set; }
 
     internal bool DeferredInputContextIsCurrent
     {
@@ -237,11 +244,14 @@ public sealed class KeyboardHook : IDisposable
 
             _suppressedKeyUps.Clear();
             _deferredBoundaryKeyDowns.Clear();
+            _spaceObservedWhileHeld = false;
             _modifierLatch.Clear();
             lock (_deferredPhysicalInputLock)
             {
                 _deferredPhysicalInput.Clear();
                 _deferPhysicalInput = false;
+                _observeDeferredSpaceRollover = false;
+                _spaceRolloverReplayCheck = null;
                 _activeBoundaryDecisionGateId = 0;
                 _boundaryDecisionGateTimer.Change(
                     Timeout.Infinite,
@@ -285,6 +295,10 @@ public sealed class KeyboardHook : IDisposable
         Exception? deferredReplayFailure = null;
         try
         {
+            lock (_deferredPhysicalInputLock)
+            {
+                if (_observeDeferredSpaceRollover) _deferredInputCancelled = true;
+            }
             FlushDeferredPhysicalInput();
         }
         catch (Exception exception)
@@ -334,11 +348,14 @@ public sealed class KeyboardHook : IDisposable
 
             _suppressedKeyUps.Clear();
             _deferredBoundaryKeyDowns.Clear();
+            _spaceObservedWhileHeld = false;
             _modifierLatch.Clear();
             lock (_deferredPhysicalInputLock)
             {
                 _deferredPhysicalInput.Clear();
                 _deferPhysicalInput = false;
+                _observeDeferredSpaceRollover = false;
+                _spaceRolloverReplayCheck = null;
                 _activeBoundaryDecisionGateId = 0;
                 _boundaryDecisionGateTimer.Change(
                     Timeout.Infinite,
@@ -448,9 +465,16 @@ public sealed class KeyboardHook : IDisposable
         var nativeEvent = Marshal.PtrToStructure<KbdLlHookStruct>(dataPointer);
         var isOwnSyntheticInput =
             nativeEvent.ExtraInfo == InputConstants.SyntheticInputMarker;
+        var isRolloverReplay = nativeEvent.ExtraInfo == InputConstants.SpaceRolloverReplayMarker;
+        if (!isOwnSyntheticInput && !isRolloverReplay &&
+            TryDeferPhysicalInput(nativeEvent, onlySpaceRollover: true))
+        {
+            return 1;
+        }
         if (isKeyUp && !isOwnSyntheticInput)
         {
             _modifierLatch.Release(nativeEvent.VirtualKeyCode);
+            if (nativeEvent.VirtualKeyCode == VkSpace) _spaceObservedWhileHeld = false;
         }
 
         var modifiers = _modifierLatch.Merge(GetModifiers());
@@ -491,10 +515,17 @@ public sealed class KeyboardHook : IDisposable
                         activeContext.ForegroundProcessId,
                         hotkeyCommand);
 
+                    if (PublishOverlappedSpace(nativeEvent, keyboardEvent, isRolloverReplay))
+                    {
+                        return 1;
+                    }
+
                     if (ShouldDeferUntilKeyUp(
                             nativeEvent.VirtualKeyCode,
                             hotkeyCommand))
                     {
+                        if (nativeEvent.VirtualKeyCode == VkSpace && _spaceObservedWhileHeld)
+                            keyboardEvent = keyboardEvent with { IsRepeatedBoundary = true };
                         if (!_deferredBoundaryKeyDowns.TryAdd(
                             nativeEvent.VirtualKeyCode,
                             keyboardEvent))
@@ -560,7 +591,7 @@ public sealed class KeyboardHook : IDisposable
             }
         }
 
-        if (!isOwnSyntheticInput &&
+        if (!isOwnSyntheticInput && !isRolloverReplay &&
             !boundaryDecisionGateStartedHere &&
             TryDeferPhysicalInput(nativeEvent))
         {
@@ -570,7 +601,53 @@ public sealed class KeyboardHook : IDisposable
         return CallNextHookEx(_hookHandle, code, message, dataPointer);
     }
 
-    internal long TryBeginBoundaryDecisionGate()
+    private bool PublishOverlappedSpace(KbdLlHookStruct nativeEvent, KeyboardEvent following, bool isRolloverReplay)
+    {
+        if (following.VirtualKeyCode == VkSpace || following.HotkeyCommand != HotkeyCommand.None ||
+            (following.Modifiers & (KeyboardModifiers.Control | KeyboardModifiers.Alt | KeyboardModifiers.Windows)) != 0 ||
+            !KeyboardCharacterTranslator.IsTextKey(following.VirtualKeyCode) ||
+            !_deferredBoundaryKeyDowns.Remove(VkSpace, out var space))
+            return false;
+
+        _spaceObservedWhileHeld = true;
+        long gate = 0;
+        try
+        {
+            if (!isRolloverReplay && !space.IsRepeatedBoundary &&
+                space.Modifiers == KeyboardModifiers.None && following.Modifiers == KeyboardModifiers.None &&
+                space.CapsLock == following.CapsLock &&
+                space.ForegroundWindow == following.ForegroundWindow &&
+                space.InputTargetWindow == following.InputTargetWindow &&
+                space.ForegroundProcessId == following.ForegroundProcessId &&
+                space.KeyboardLayout == following.KeyboardLayout &&
+                CaptureSpaceRolloverReplayCheck?.Invoke(space) is { } verifyReplay)
+            {
+                gate = TryBeginBoundaryDecisionGate(space, CreateDeferredKeyEvent(nativeEvent), verifyReplay);
+            }
+
+            KeyPressed?.Invoke(space with
+            {
+                BoundaryDecisionGateId = gate,
+                IsSpaceRollover = true
+            });
+        }
+        catch
+        {
+            // If stored, let the gate replay the physical letter even when
+            // the observer failed; it must not also pass this callback.
+            if (gate != 0)
+            {
+                try { ReleaseBoundaryDecisionGate(gate); }
+                catch { /* The replay path releases its gate on failure. */ }
+            }
+        }
+        return gate != 0;
+    }
+
+    internal long TryBeginBoundaryDecisionGate() => TryBeginBoundaryDecisionGate(null, default, null);
+
+    private long TryBeginBoundaryDecisionGate(KeyboardEvent? rolloverBoundary, DeferredKeyEvent firstRolloverKey,
+        SpaceRolloverReplayCheck? verifyReplay)
     {
         lock (_deferredPhysicalInputLock)
         {
@@ -585,7 +662,22 @@ public sealed class KeyboardHook : IDisposable
                 gateId = unchecked(++_nextBoundaryDecisionGateId);
             }
 
-            BeginDeferredInput();
+            BeginDeferredInput(observeSpaceRollover: rolloverBoundary is not null);
+            if (rolloverBoundary is not null)
+            {
+                if (!_deferredInputContext.FocusKnown ||
+                    _deferredInputContext.ForegroundWindow != rolloverBoundary.ForegroundWindow ||
+                    _deferredInputContext.InputTargetWindow != rolloverBoundary.InputTargetWindow ||
+                    _deferredInputContext.ForegroundProcessId != rolloverBoundary.ForegroundProcessId ||
+                    _deferredInputContext.KeyboardLayout != rolloverBoundary.KeyboardLayout)
+                {
+                    _deferPhysicalInput = false;
+                    _observeDeferredSpaceRollover = false;
+                    return 0;
+                }
+                _deferredPhysicalInput.Add(firstRolloverKey);
+                _spaceRolloverReplayCheck = verifyReplay;
+            }
             _activeBoundaryDecisionGateId = gateId;
             _boundaryDecisionGateTimer.Change(
                 BoundaryDecisionGateTimeoutMilliseconds,
@@ -601,6 +693,7 @@ public sealed class KeyboardHook : IDisposable
             return false;
         }
 
+        SpaceRolloverReplayCheck? verifyReplay;
         lock (_deferredPhysicalInputLock)
         {
             if (_activeBoundaryDecisionGateId != gateId)
@@ -609,14 +702,48 @@ public sealed class KeyboardHook : IDisposable
             }
 
             _activeBoundaryDecisionGateId = 0;
+            verifyReplay = _spaceRolloverReplayCheck;
+            _boundaryDecisionGateTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
-        FlushDeferredPhysicalInput();
+        if (verifyReplay is null)
+        {
+            FlushDeferredPhysicalInput();
+        }
+        else
+        {
+            // A release may be requested by the hook callback itself. Do not
+            // wait for a logical focus probe on the low-level hook thread.
+            _ = Task.Run(() => CompleteBoundaryDecisionGateAsync(gateId, verifyReplay, expired: false));
+        }
         return true;
+    }
+
+    internal void DiscardSpaceRollover(long gateId)
+    {
+        if (gateId == 0) return;
+        lock (_deferredPhysicalInputLock)
+        {
+            if (_observeDeferredSpaceRollover && _nextBoundaryDecisionGateId == gateId)
+                _deferredInputCancelled = true;
+        }
+    }
+
+    internal void UpdateSpaceRolloverAfterConfirmedPromotion(
+        long gateId, InputFocusIdentity previous, InputFocusIdentity current)
+    {
+        if (gateId == 0) return;
+        lock (_deferredPhysicalInputLock)
+        {
+            if (_observeDeferredSpaceRollover && _nextBoundaryDecisionGateId == gateId && !_deferredInputCancelled)
+                _spaceRolloverReplayCheck?.UpdateAfterConfirmedPromotion(previous, current);
+        }
     }
 
     private void ExpireBoundaryDecisionGate()
     {
+        long expiredGateId;
+        SpaceRolloverReplayCheck? verifyReplay;
         lock (_deferredPhysicalInputLock)
         {
             if (_activeBoundaryDecisionGateId == 0 ||
@@ -625,16 +752,36 @@ public sealed class KeyboardHook : IDisposable
                 return;
             }
 
+            expiredGateId = _activeBoundaryDecisionGateId;
+            verifyReplay = _spaceRolloverReplayCheck;
             _activeBoundaryDecisionGateId = 0;
             _boundaryDecisionGateTimer.Change(
                 Timeout.Infinite,
                 Timeout.Infinite);
         }
 
+        _ = CompleteBoundaryDecisionGateAsync(expiredGateId, verifyReplay, expired: true);
+    }
+
+    private async Task CompleteBoundaryDecisionGateAsync(
+        long gateId, SpaceRolloverReplayCheck? verifyReplay, bool expired)
+    {
         Exception? flushFailure = null;
         try
         {
-            FlushDeferredPhysicalInput();
+            if (verifyReplay is not null)
+            {
+                // Native focus alone cannot distinguish virtual fields.
+                using var timeout = new CancellationTokenSource(SpaceRolloverReplayCheckTimeout);
+                var accepted = false;
+                try
+                {
+                    accepted = await verifyReplay.VerifyAsync(timeout.Token).AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch { /* No confirmation must not authorize replay. */ }
+                if (!accepted) DiscardSpaceRollover(gateId);
+            }
+            FlushDeferredPhysicalInput(out _, verifyReplay is null ? 0 : gateId);
         }
         catch (Exception exception)
         {
@@ -643,17 +790,19 @@ public sealed class KeyboardHook : IDisposable
 
         try
         {
-            BoundaryDecisionGateExpired?.Invoke(flushFailure);
+            BoundaryDecisionGateFinished?.Invoke(expired, flushFailure);
         }
         catch
         {
-            // Диагностика не должна останавливать поток таймера.
+            // Диагностика не должна прерывать завершение обработки.
         }
     }
 
-    private void BeginDeferredInput()
+    private void BeginDeferredInput(bool observeSpaceRollover = false)
     {
         _deferPhysicalInput = true;
+        _observeDeferredSpaceRollover = observeSpaceRollover;
+        _spaceRolloverReplayCheck = null;
         _deferredInputContext = KeyboardLayoutService.GetActiveContext();
         _deferredInputGeneration = ReadInputContextGeneration?.Invoke() ?? 0;
         _deferredInputCancelled = false;
@@ -672,30 +821,30 @@ public sealed class KeyboardHook : IDisposable
         return !_deferredInputCancelled;
     }
 
-    private bool TryDeferPhysicalInput(KbdLlHookStruct nativeEvent)
+    private bool TryDeferPhysicalInput(KbdLlHookStruct nativeEvent, bool onlySpaceRollover = false)
     {
         lock (_deferredPhysicalInputLock)
         {
-            if (!_deferPhysicalInput)
+            if (!_deferPhysicalInput || (onlySpaceRollover && !_observeDeferredSpaceRollover))
             {
                 return false;
             }
 
             if (!CheckDeferredInputContext()) return false;
 
-            _deferredPhysicalInput.Add(new DeferredKeyEvent(
-                nativeEvent.VirtualKeyCode,
-                nativeEvent.ScanCode,
-                (nativeEvent.Flags & LlkhfExtended) != 0,
-                (nativeEvent.Flags & LlkhfUp) != 0));
+            _deferredPhysicalInput.Add(CreateDeferredKeyEvent(nativeEvent));
             return true;
         }
     }
 
+    private static DeferredKeyEvent CreateDeferredKeyEvent(KbdLlHookStruct nativeEvent) => new(
+        nativeEvent.VirtualKeyCode, nativeEvent.ScanCode,
+        (nativeEvent.Flags & LlkhfExtended) != 0, (nativeEvent.Flags & LlkhfUp) != 0);
+
     private void FlushDeferredPhysicalInput() =>
         FlushDeferredPhysicalInput(out _);
 
-    private void FlushDeferredPhysicalInput(out int deferredEventCount)
+    private void FlushDeferredPhysicalInput(out int deferredEventCount, long expectedRolloverGateId = 0)
     {
         deferredEventCount = 0;
         try
@@ -704,11 +853,16 @@ public sealed class KeyboardHook : IDisposable
             {
                 DeferredKeyEvent[] deferred;
                 var discard = false;
+                bool observeSpaceRollover;
                 lock (_deferredPhysicalInputLock)
                 {
+                    if (expectedRolloverGateId != 0 && (!_observeDeferredSpaceRollover ||
+                        _nextBoundaryDecisionGateId != expectedRolloverGateId)) return;
                     if (_deferredPhysicalInput.Count == 0)
                     {
                         _deferPhysicalInput = false;
+                        _observeDeferredSpaceRollover = false;
+                        _spaceRolloverReplayCheck = null;
                         _activeBoundaryDecisionGateId = 0;
                         _boundaryDecisionGateTimer.Change(
                             Timeout.Infinite,
@@ -719,6 +873,7 @@ public sealed class KeyboardHook : IDisposable
                     deferred = [.. _deferredPhysicalInput];
                     _deferredPhysicalInput.Clear();
                     discard = !CheckDeferredInputContext();
+                    observeSpaceRollover = _observeDeferredSpaceRollover;
                 }
 
                 deferredEventCount += deferred.Length;
@@ -726,11 +881,14 @@ public sealed class KeyboardHook : IDisposable
                 {
                     // A down may be an autorepeat of a press delivered before
                     // this transaction. Always preserve releases, never text/down.
-                    SendDeferredPhysicalInput(deferred.Where(item => item.IsKeyUp).ToArray());
+                    var releases = deferred.Where(item => item.IsKeyUp).ToArray();
+                    if (observeSpaceRollover && releases.Any(item => item.VirtualKeyCode == VkSpace))
+                        _spaceObservedWhileHeld = false;
+                    SendDeferredPhysicalInput(releases);
                     try { DeferredInputDiscarded?.Invoke(deferred.Length); }
                     catch { /* Diagnostics must not retain physical input. */ }
                 }
-                else SendDeferredPhysicalInput(deferred);
+                else SendDeferredPhysicalInput(deferred, observeSpaceRollover);
             }
         }
         catch
@@ -738,6 +896,8 @@ public sealed class KeyboardHook : IDisposable
             lock (_deferredPhysicalInputLock)
             {
                 _deferPhysicalInput = false;
+                _observeDeferredSpaceRollover = false;
+                _spaceRolloverReplayCheck = null;
                 _activeBoundaryDecisionGateId = 0;
                 deferredEventCount += _deferredPhysicalInput.Count;
                 _deferredPhysicalInput.Clear();
@@ -751,7 +911,8 @@ public sealed class KeyboardHook : IDisposable
     }
 
     private static void SendDeferredPhysicalInput(
-        IReadOnlyList<DeferredKeyEvent> deferred)
+        IReadOnlyList<DeferredKeyEvent> deferred,
+        bool observeSpaceRollover = false)
     {
         if (deferred.Count == 0)
         {
@@ -770,7 +931,8 @@ public sealed class KeyboardHook : IDisposable
                     Flags =
                         (item.IsExtended ? KeyEventExtendedKey : 0) |
                         (item.IsKeyUp ? KeyEventKeyUp : 0),
-                    ExtraInfo = InputConstants.SyntheticInputMarker
+                    ExtraInfo = observeSpaceRollover
+                        ? InputConstants.SpaceRolloverReplayMarker : InputConstants.SyntheticInputMarker
                 }
             }
         }).ToArray();

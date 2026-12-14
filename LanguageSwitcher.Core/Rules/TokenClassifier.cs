@@ -67,23 +67,44 @@ public sealed class TokenClassifier
             return Excluded(TokenKind.Url, trimmed, "DomainPattern");
         }
 
-        if (trimmed.Any(char.IsDigit))
+        // OuterPunctuation contains only punctuation, so all digits are still in the core.
+        var hasEnglish = false;
+        var hasRussian = false;
+        var hasOtherLetter = false;
+        var hasNonLetter = false;
+        foreach (var character in coreWord)
         {
-            return Excluded(TokenKind.ContainsDigits, trimmed, "ContainsDigit");
+            if (IsEnglishLetter(character))
+            {
+                hasEnglish = true;
+            }
+            else if (IsRussianLetter(character))
+            {
+                hasRussian = true;
+            }
+            else if (char.IsDigit(character))
+            {
+                return Excluded(TokenKind.ContainsDigits, trimmed, "ContainsDigit");
+            }
+            else if (char.IsLetter(character))
+            {
+                hasOtherLetter = true;
+            }
+            else
+            {
+                hasNonLetter = true;
+            }
         }
 
-        if (coreWord.Length == 0 || !coreWord.Any(char.IsLetter))
+        if (!hasEnglish && !hasRussian && !hasOtherLetter)
         {
             return Excluded(TokenKind.NonWord, coreWord, "NoLetters");
         }
 
-        if (coreWord.Any(character => !char.IsLetter(character)))
+        if (hasNonLetter)
         {
             return Excluded(TokenKind.CodeOrCommand, coreWord, "InnerPunctuation");
         }
-
-        var hasEnglish = coreWord.Any(IsEnglishLetter);
-        var hasRussian = coreWord.Any(IsRussianLetter);
 
         if (hasEnglish && hasRussian)
         {
