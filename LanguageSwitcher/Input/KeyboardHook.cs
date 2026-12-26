@@ -209,7 +209,13 @@ public sealed class KeyboardHook : IDisposable
         {
             try
             {
-                FlushDeferredPhysicalInput(out deferredEventCount);
+#if BREAK_SELECTION
+                if (continuedBoundaryGate && _spaceRolloverReplayCheck is { } check &&
+                    _wordSelectionGateId == boundaryDecisionGateId)
+                    _ = CompleteBoundaryDecisionGateAsync(boundaryDecisionGateId, check, expired: false);
+                else
+#endif
+                    FlushDeferredPhysicalInput(out deferredEventCount);
             }
             catch
             {
@@ -646,8 +652,28 @@ public sealed class KeyboardHook : IDisposable
 
     internal long TryBeginBoundaryDecisionGate() => TryBeginBoundaryDecisionGate(null, default, null);
 
-    private long TryBeginBoundaryDecisionGate(KeyboardEvent? rolloverBoundary, DeferredKeyEvent firstRolloverKey,
-        SpaceRolloverReplayCheck? verifyReplay)
+#if BREAK_SELECTION
+    private long _wordSelectionGateId;
+    // Break starts the hold before selection, not on the first overlapping letter.
+    internal long TryBeginWordSelectionGate(KeyboardEvent key, SpaceRolloverReplayCheck verifyReplay)
+    {
+        lock (_deferredPhysicalInputLock)
+        {
+            var id = TryBeginBoundaryDecisionGate(key, null, verifyReplay, timeoutMilliseconds: 200);
+            if (id != 0) _wordSelectionGateId = id;
+            return id;
+        }
+    }
+
+    internal bool IsWordSelectionGateActive(long id)
+    {
+        lock (_deferredPhysicalInputLock)
+            return id != 0 && _activeBoundaryDecisionGateId == id && CheckDeferredInputContext();
+    }
+#endif
+
+    private long TryBeginBoundaryDecisionGate(KeyboardEvent? rolloverBoundary, DeferredKeyEvent? firstRolloverKey,
+        SpaceRolloverReplayCheck? verifyReplay, int timeoutMilliseconds = BoundaryDecisionGateTimeoutMilliseconds)
     {
         lock (_deferredPhysicalInputLock)
         {
@@ -675,12 +701,12 @@ public sealed class KeyboardHook : IDisposable
                     _observeDeferredSpaceRollover = false;
                     return 0;
                 }
-                _deferredPhysicalInput.Add(firstRolloverKey);
+                if (firstRolloverKey is { } first) _deferredPhysicalInput.Add(first);
                 _spaceRolloverReplayCheck = verifyReplay;
             }
             _activeBoundaryDecisionGateId = gateId;
             _boundaryDecisionGateTimer.Change(
-                BoundaryDecisionGateTimeoutMilliseconds,
+                timeoutMilliseconds,
                 Timeout.Infinite);
             return gateId;
         }

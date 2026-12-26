@@ -1,4 +1,5 @@
 using LanguageSwitcher.Core.Input;
+using LanguageSwitcher.Input.Privacy;
 
 namespace LanguageSwitcher.Input;
 
@@ -11,6 +12,37 @@ internal static class CaretWordCandidateExtractor
 {
     internal const int MaximumLookbehindLength = 256;
     internal const int MaximumTokenLength = 128;
+
+    internal static CorrectionCandidate? MatchSelection(CorrectionCandidate buffered, SelectedTextResult selection)
+    {
+        if (selection.State != SelectedTextState.Success) return null;
+        var resolved = Resolve(buffered, selection.Text);
+        return resolved?.CharactersToDelete == selection.Text.Length ? resolved : null;
+    }
+
+    internal static CorrectionCandidate? Resolve(CorrectionCandidate? buffered, SelectedTextResult probe) =>
+        probe.State switch
+        {
+            SelectedTextState.Success => Resolve(buffered, probe.Text),
+            SelectedTextState.Unsupported or SelectedTextState.Unavailable => buffered,
+            _ => null
+        };
+
+    internal static CorrectionCandidate? Resolve(CorrectionCandidate? buffered, string textBeforeCaret)
+    {
+        var actual = Extract(textBeforeCaret);
+        if (buffered is null) return actual;
+        if (actual is null || actual.TrailingCharacter != buffered.TrailingCharacter ||
+            !actual.Text.EndsWith(buffered.Text, StringComparison.Ordinal)) return null;
+        if (actual.Text.Length == buffered.Text.Length) return buffered;
+
+        var preceding = actual.Text[actual.Text.Length - buffered.Text.Length - 1];
+        if (char.IsPunctuation(preceding) || char.IsSymbol(preceding)) return buffered;
+
+        // Never expand a suffix across punctuation, a script change or a numeric prefix.
+        return actual.Text.All(char.IsAsciiLetter) ||
+               actual.Text.All(c => c is >= 'А' and <= 'я' or 'Ё' or 'ё') ? actual : null;
+    }
 
     public static CorrectionCandidate? Extract(string textBeforeCaret)
     {

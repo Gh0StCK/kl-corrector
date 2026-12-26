@@ -19,6 +19,12 @@ public sealed class InputInjector
     private const ushort VkControl = 0x11;
     private const ushort VkAlt = 0x12;
     private const ushort VkLeft = 0x25;
+    private const ushort VkRight = 0x27;
+#if BREAK_SELECTION
+    internal static void CollapsePreviousWordSelection(Func<bool> canCommit) =>
+        SendEventSequence([new(InputSequenceAction.VirtualKeyDown, VkRight),
+            new(InputSequenceAction.VirtualKeyUp, VkRight)], canCommit);
+#endif
     private const ushort VkC = 0x43;
     private const ushort VkV = 0x56;
     private const uint KeyEventExtendedKey = 0x0001;
@@ -130,7 +136,8 @@ public sealed class InputInjector
 
     internal SelectedTextResult ReadSelectedTextUsingClipboard(
         KeyboardEvent keyboardEvent,
-        KeyboardModifiers modifiersToNeutralize)
+        KeyboardModifiers modifiersToNeutralize,
+        bool selectPreviousWord = false)
     {
         ArgumentNullException.ThrowIfNull(keyboardEvent);
 
@@ -138,12 +145,12 @@ public sealed class InputInjector
             "LanguageSwitcher.ClipboardSelection",
             () => CaptureSelectedTextOnStaThread(
                 keyboardEvent,
-                modifiersToNeutralize));
+                modifiersToNeutralize, selectPreviousWord));
     }
 
     private SelectedTextResult CaptureSelectedTextOnStaThread(
         KeyboardEvent keyboardEvent,
-        KeyboardModifiers modifiersToNeutralize)
+        KeyboardModifiers modifiersToNeutralize, bool selectPreviousWord)
     {
         bool CanCopy() => CanCommitReplacement?.Invoke() != false &&
             MatchesInputContext(keyboardEvent);
@@ -171,13 +178,23 @@ public sealed class InputInjector
             ownedClipboardSequence = GetClipboardSequenceNumber();
             SendEventSequence(
                 CreateClipboardCopySequence(
-                    modifiersToNeutralize), CanCopy);
+                    modifiersToNeutralize, selectPreviousWord), CanCopy);
             // The clipboard owner must service synchronous ownership messages
             // while the target handles Ctrl+C. A sleeping STA can deadlock it.
             var copyWait = System.Diagnostics.Stopwatch.StartNew();
+            var lastSequence = ownedClipboardSequence;
             while (copyWait.Elapsed < ClipboardSelectionDelay)
             {
                 Application.DoEvents();
+                if (selectPreviousWord)
+                {
+                    // Wait for two matching samples, not the editor's initial EmptyClipboard.
+                    var sequence = GetClipboardSequenceNumber();
+                    if (sequence != ownedClipboardSequence && ShouldRestoreClipboard(lastSequence, sequence) &&
+                        IsCopyFromTarget(sequence) && Clipboard.ContainsText())
+                        break;
+                    lastSequence = sequence;
+                }
                 Thread.Sleep(5);
             }
 
@@ -192,21 +209,21 @@ public sealed class InputInjector
             if (ShouldRestoreClipboard(ownedClipboardSequence, copiedSequence))
                 return ClassifyClipboardSelection(null, marker);
 
-            bool IsCopyFromTarget()
+            bool IsCopyFromTarget(uint sequence)
             {
                 var owner = GetClipboardOwner();
                 return owner != nint.Zero &&
                     GetWindowThreadProcessId(owner, out var ownerProcessId) != 0 &&
                     ownerProcessId == keyboardEvent.ForegroundProcessId &&
-                    ShouldRestoreClipboard(copiedSequence, GetClipboardSequenceNumber());
+                    ShouldRestoreClipboard(sequence, GetClipboardSequenceNumber());
             }
 
-            if (!IsCopyFromTarget())
+            if (!IsCopyFromTarget(copiedSequence))
                 return SelectedTextResult.Failure(SelectedTextState.Unavailable, "ClipboardSelectionSourceUnverified");
 
             // Only a copy from this editor can extend the version we may restore.
             ownedClipboardSequence = copiedSequence;
-            bool CanReadCopy() => CanCopy() && IsCopyFromTarget();
+            bool CanReadCopy() => CanCopy() && IsCopyFromTarget(copiedSequence);
             var text = ReadSelectionTextWithRetry(CanReadCopy);
             if (!CanReadCopy()) throw new InputSupersededException();
             return ClassifyClipboardSelection(text, marker);
@@ -650,7 +667,7 @@ public sealed class InputInjector
                 InputSequenceAction.VirtualKeyUp
                     ? KeyEventKeyUp
                     : 0U;
-            if (step.Value == VkLeft)
+            if (step.Value is VkLeft or VkRight)
             {
                 flags |= KeyEventExtendedKey;
             }
@@ -764,7 +781,7 @@ public sealed class InputInjector
     internal static List<InputSequenceStep>
         CreateClipboardCopySequence(
             KeyboardModifiers modifiersToNeutralize =
-                KeyboardModifiers.None)
+                KeyboardModifiers.None, bool selectPreviousWord = false)
     {
         const KeyboardModifiers supportedModifiers =
             KeyboardModifiers.Control |
@@ -791,6 +808,12 @@ public sealed class InputInjector
         sequence.Add(new InputSequenceStep(
             InputSequenceAction.VirtualKeyDown,
             VkControl));
+        if (selectPreviousWord)
+        {
+            sequence.Add(new(InputSequenceAction.VirtualKeyDown, VkShift));
+            AddVirtualKey(sequence, VkLeft);
+            sequence.Add(new(InputSequenceAction.VirtualKeyUp, VkShift));
+        }
         AddVirtualKey(sequence, VkC);
         sequence.Add(new InputSequenceStep(
             InputSequenceAction.VirtualKeyUp,

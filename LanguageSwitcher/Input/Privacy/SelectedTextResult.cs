@@ -12,7 +12,8 @@ internal enum SelectedTextState
     Unsupported,
     TooLong,
     MultiLine,
-    Unavailable
+    Unavailable,
+    Protected
 }
 
 internal sealed record SelectedTextResult(

@@ -1202,6 +1202,14 @@ internal static class AppearanceTests
             .Invoke(picker, [EventArgs.Empty]);
         Require(refreshRequests == 1 && page.CurrentApplication == "test1" && picker.Items.Count == 1,
             "Opening the empty list must refresh it and show the newly discovered application.");
+        page.SetApplicationChoices([new ForegroundApplicationIdentity(1, "test2", null)]);
+        Require(picker.Items.Count == 1 && page.CurrentApplication == "test2",
+            "Refreshing must not retain previously detected applications.");
+        page.LoadApplications([new ApplicationProfile("test2", ApplicationCorrectionMode.ManualOnly)], []);
+        page.SetApplicationChoices([new ForegroundApplicationIdentity(1, "test2", @"C:\A\test2.exe")]);
+        page.SetApplicationChoices([new ForegroundApplicationIdentity(2, "test2", @"C:\B\test2.exe")]);
+        Require(picker.Items.Count == 1 && page.CurrentApplicationIdentity?.ExecutablePath == @"C:\B\test2.exe",
+            "A profile by name must not retain an obsolete detected path.");
         Require(!Descendants(page).OfType<Button>().Any(button => button.AccessibleName == "Обновить обнаруженные приложения"),
             "The profile toolbar must not duplicate refreshing the detected applications list.");
     });

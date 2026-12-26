@@ -685,9 +685,27 @@ public sealed partial class GlobalInputController : IDisposable
                 return;
             }
 
-            await CorrectLastWordAsync(
-                keyboardEvent,
-                inputEvent);
+#if BREAK_SELECTION
+            var focus = _inputContextTracker.Current;
+            if (keyboardEvent.Modifiers == KeyboardModifiers.None &&
+                focus is not null && SpaceRolloverReplayCheck.CanHoldInput(focus) &&
+                InputContextTracker.MatchesNativeContext(keyboardEvent, focus))
+            {
+                var check = new SpaceRolloverReplayCheck(focus,
+                    token => _privacyGuard.CheckAsync(keyboardEvent, token));
+                var gate = _keyboardHook.TryBeginWordSelectionGate(keyboardEvent, check);
+                if (gate != 0)
+                {
+                    try
+                    {
+                        await CorrectLastWordAsync(keyboardEvent with { BoundaryDecisionGateId = gate }, inputEvent, check);
+                    }
+                    finally { _keyboardHook.ReleaseBoundaryDecisionGate(gate); }
+                    return;
+                }
+            }
+#endif
+            await CorrectLastWordAsync(keyboardEvent, inputEvent);
             return;
         }
 
@@ -864,10 +882,14 @@ public sealed partial class GlobalInputController : IDisposable
 
     private async Task CorrectLastWordAsync(
         KeyboardEvent keyboardEvent,
-        InputStreamEvent? inputEvent)
+        InputStreamEvent? inputEvent,
+        SpaceRolloverReplayCheck? replay = null)
     {
         var candidateIsCurrentWord = _wordBuffer.CurrentWordLength > 0;
         var candidate = _wordBuffer.GetCorrectionCandidate();
+#if BREAK_SELECTION
+        var bufferedWord = candidate;
+#endif
         var candidateSource = candidate is null
             ? "None"
             : candidateIsCurrentWord
@@ -875,23 +897,77 @@ public sealed partial class GlobalInputController : IDisposable
                 : "CompletedWord";
         string? caretProbeEvidence = null;
 
-        if (candidate is null)
+        if (candidate is null || candidate.TrailingCharacter is null or ' ')
         {
             var caretText = await _selectionProbe.ReadTextBeforeCaretAsync(
                 keyboardEvent,
                 _cancellation.Token);
             caretProbeEvidence = caretText.Evidence;
-            if (caretText.State == SelectedTextState.Success)
-            {
-                candidate = CaretWordCandidateExtractor.Extract(
-                    caretText.Text);
-                if (candidate is not null)
-                {
-                    candidateSource = "CaretWord";
-                }
-            }
+            var resolved = CaretWordCandidateExtractor.Resolve(candidate, caretText);
+            if (resolved is null) candidateSource = "None";
+            else if (!ReferenceEquals(resolved, candidate)) candidateSource = "CaretWord";
+            candidate = resolved;
         }
 
+        var replaceSelection = false;
+#if BREAK_SELECTION
+        if (replay is not null &&
+            candidate is { TrailingCharacter: null or ' ' } &&
+            candidate.Text.Length is > 0 and <= CaretWordCandidateExtractor.MaximumTokenLength &&
+            (candidate.Text.All(char.IsAsciiLetter) || candidate.Text.All(c => c is >= 'А' and <= 'я' or 'Ё' or 'ё')) &&
+            keyboardEvent.Modifiers == KeyboardModifiers.None)
+        {
+            var boundary = Volatile.Read(ref _inputBoundaryGeneration);
+            if (!await CanInjectAsync(keyboardEvent, inputEvent, _inputContextTracker.Current, "SelectPreviousWord"))
+                return;
+            try
+            {
+                _inputInjector.CanCommitReplacement = () =>
+                {
+                    if (!_keyboardHook.IsWordSelectionGateActive(keyboardEvent.BoundaryDecisionGateId)) return false;
+                    lock (_inputFence)
+                        return CanCommitInjectionLocked(keyboardEvent, inputEvent, false, boundary, true);
+                };
+                var focusAtSelection = _inputContextTracker.Current;
+                var original = bufferedWord ?? candidate;
+                replay.BeforeWordReplay = async token =>
+                {
+                    if (!_keyboardHook.DeferredInputContextIsCurrent) return false;
+                    var remaining = await _selectionProbe.ReadAsync(keyboardEvent, token);
+                    if (remaining.State == SelectedTextState.NoSelection) return true;
+                    if (CaretWordCandidateExtractor.MatchSelection(original, remaining) is null) return false;
+                    var current = await _privacyGuard.CheckAsync(keyboardEvent, token);
+                    if (current.State != InputPrivacyState.Safe || current.FocusIdentity != focusAtSelection)
+                        return false;
+                    InputInjector.CollapsePreviousWordSelection(() =>
+                        !token.IsCancellationRequested && _keyboardHook.DeferredInputContextIsCurrent);
+                    return true;
+                };
+                var selection = _inputInjector.ReadSelectedTextUsingClipboard(
+                    keyboardEvent, keyboardEvent.Modifiers, selectPreviousWord: true);
+                if (selection.State == SelectedTextState.NoSelection &&
+                    await CanInjectAsync(keyboardEvent, inputEvent, _inputContextTracker.Current, "VerifyWordSelection"))
+                    selection = await _selectionProbe.ReadAsync(keyboardEvent, _cancellation.Token);
+                var matched = CaretWordCandidateExtractor.MatchSelection(bufferedWord ?? candidate, selection);
+                if (matched is null || candidateSource == "CaretWord" && matched.Text != candidate.Text)
+                {
+                    ResetInputState("UnconfirmedWordSelection");
+                    StatusChanged?.Invoke("Проверьте выделение: слово не изменено.");
+                    return;
+                }
+                candidate = matched;
+                candidateSource = "SelectedWord";
+                replaceSelection = true;
+            }
+            catch (Exception exception)
+            {
+                ResetInputState("WordSelectionFailed");
+                _diagnosticLog.Error("WordSelectionFailed", exception);
+                return;
+            }
+            finally { _inputInjector.CanCommitReplacement = null; }
+        }
+#endif
         _diagnosticLog.Info("ManualCorrectionRequested", new
         {
             CandidateAvailable = candidate is not null,
@@ -927,7 +1003,7 @@ public sealed partial class GlobalInputController : IDisposable
         var recordManualLearning = false;
         var conversionAvailable = false;
         var learningReplacement = string.Empty;
-        var originalLiteralPunctuationIndex = candidateSource == "CaretWord"
+        var originalLiteralPunctuationIndex = candidateSource is "CaretWord" or "SelectedWord"
             ? -1
             : _analysisTokenBuffer.GetLiteralPunctuationIndex(
                 candidate.Text.Length, candidate.TrailingCharacter == ' ');
@@ -1073,10 +1149,13 @@ public sealed partial class GlobalInputController : IDisposable
                 () =>
                 {
                     _inputInjector.ReplaceText(
-                        candidate.CharactersToDelete,
+                        replaceSelection ? 0 : candidate.CharactersToDelete,
                         replacement,
                         candidate.TrailingCharacter,
                         keyboardEvent.Modifiers);
+#if BREAK_SELECTION
+                    if (replay is not null) replay.BeforeWordReplay = null;
+#endif
                 }, targetLanguage, switchLayoutSoonAfterInput: true);
 
             if (!injected)
@@ -2235,7 +2314,7 @@ public sealed partial class GlobalInputController : IDisposable
                     inputEvent,
                     requireAutomaticCorrection,
                     boundaryGeneration,
-                    requireLatestSequence: false);
+                    requireLatestSequence: keyboardEvent.HotkeyCommand == HotkeyCommand.ManualCorrection);
             }
         }
 
@@ -2243,7 +2322,8 @@ public sealed partial class GlobalInputController : IDisposable
         {
             // A rollover letter may have reached the editor once its gate
             // ended, even if its replay has not yet been observed here.
-            if (keyboardEvent.IsSpaceRollover) return false;
+            if (keyboardEvent.IsSpaceRollover || boundaryDecisionGateId != 0 &&
+                keyboardEvent.HotkeyCommand == HotkeyCommand.ManualCorrection) return false;
 
             lock (_inputFence)
             {

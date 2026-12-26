@@ -14,9 +14,6 @@ public sealed class ForegroundApplicationTracker : IDisposable
     private const uint WineventOutOfContext = 0x0000;
     private const uint WineventSkipOwnProcess = 0x0002;
     private readonly ForegroundApplicationService _applicationService;
-    private readonly object _recentApplicationsLock = new();
-    private readonly List<ForegroundApplicationIdentity>
-        _recentApplications = [];
     private readonly WinEventProcedure _callback;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private nint _hookHandle;
@@ -36,8 +33,6 @@ public sealed class ForegroundApplicationTracker : IDisposable
         _callback = OnForegroundChanged;
     }
 
-    public event Action<ForegroundApplicationIdentity>?
-        CurrentApplicationChanged;
 
     public ForegroundApplicationIdentity?
         GetForegroundApplicationIdentity()
@@ -57,25 +52,7 @@ public sealed class ForegroundApplicationTracker : IDisposable
     }
 
     public IReadOnlyList<ForegroundApplicationIdentity>
-        GetApplicationChoices()
-    {
-        ForegroundApplicationIdentity[] recent;
-        lock (_recentApplicationsLock)
-        {
-            recent = _recentApplications.ToArray();
-        }
-
-        var choices = new Dictionary<string,
-            ForegroundApplicationIdentity>(
-                StringComparer.OrdinalIgnoreCase);
-        foreach (var application in recent.Concat(
-                     _applicationService.GetRunningWindowApplications()))
-        {
-            choices.TryAdd(GetApplicationKey(application), application);
-        }
-
-        return choices.Values.ToArray();
-    }
+        GetApplicationChoices() => _applicationService.GetRunningWindowApplications();
 
     public string? TryGetCachedProcessName(uint processId)
     {
@@ -113,13 +90,18 @@ public sealed class ForegroundApplicationTracker : IDisposable
             return;
         }
 
+        Stop();
         _disposed = true;
+    }
 
+    internal void Stop()
+    {
         if (_hookHandle != nint.Zero)
         {
             UnhookWinEvent(_hookHandle);
             _hookHandle = nint.Zero;
         }
+        Volatile.Write(ref _lastApplication, null);
     }
 
     private void OnForegroundChanged(
@@ -133,7 +115,7 @@ public sealed class ForegroundApplicationTracker : IDisposable
     {
         try
         {
-            Capture(windowHandle);
+            if (_hookHandle != nint.Zero && hookHandle == _hookHandle) Capture(windowHandle);
         }
         catch
         {
@@ -163,56 +145,8 @@ public sealed class ForegroundApplicationTracker : IDisposable
             return;
         }
 
-        var previous = Volatile.Read(ref _lastApplication);
-        RememberApplication(application);
-        if (previous?.ProcessId == processId &&
-            string.Equals(
-                previous.ProcessName,
-                application.ProcessName,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        Volatile.Write(
-            ref _lastApplication,
-            application);
-
-        if (!string.Equals(
-                previous?.ProcessName,
-                application.ProcessName,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            CurrentApplicationChanged?.Invoke(application);
-        }
+        Volatile.Write(ref _lastApplication, application);
     }
-
-    private void RememberApplication(
-        ForegroundApplicationIdentity application)
-    {
-        var key = GetApplicationKey(application);
-        lock (_recentApplicationsLock)
-        {
-            _recentApplications.RemoveAll(existing =>
-                string.Equals(
-                    GetApplicationKey(existing),
-                    key,
-                    StringComparison.OrdinalIgnoreCase));
-            _recentApplications.Insert(0, application);
-            if (_recentApplications.Count > 32)
-            {
-                _recentApplications.RemoveRange(
-                    32,
-                    _recentApplications.Count - 32);
-            }
-        }
-    }
-
-    private static string GetApplicationKey(
-        ForegroundApplicationIdentity application) =>
-        string.IsNullOrWhiteSpace(application.ExecutablePath)
-            ? application.ProcessName
-            : application.ExecutablePath;
 
     private static bool IsShellSurface(nint windowHandle)
     {

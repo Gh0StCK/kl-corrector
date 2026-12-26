@@ -20,6 +20,8 @@ using LanguageSwitcher.Tests;
 using LanguageSwitcher.UI;
 
 if (args is ["--live-input"]) return LiveInputCheck.Run(target: false);
+if (args is ["--list-release-input"]) return LiveInputCheck.ListReleaseCases();
+if (args is ["--live-release-input"]) return LiveInputCheck.RunRelease();
 if (args is ["--live-input-target", var livePipe]) return LiveInputCheck.Run(target: true, livePipe);
 if (args is ["--live-dpi"]) return AppearanceTests.RunLiveDpi();
 
@@ -2048,6 +2050,30 @@ var tests = new (string Name, Action Run)[]
     }),
     ("Input caret word extractor targets one preceding token", () =>
     {
+        var suffix = new CorrectionCandidate("рщь", null);
+        Equal("црщь", CaretWordCandidateExtractor.MatchSelection(suffix,
+            new SelectedTextResult(SelectedTextState.Success, "црщь", "copy"))?.Text ?? "");
+        foreach (var bad in new[] { "текст црщь", " рщь", "рщь ", "слово", "" })
+            True(CaretWordCandidateExtractor.MatchSelection(suffix,
+                new SelectedTextResult(SelectedTextState.Success, bad, "copy")) is null, "Reject unexpected selection.");
+        foreach (var state in new[] { SelectedTextState.Protected, SelectedTextState.NoSelection, SelectedTextState.TooLong })
+            True(CaretWordCandidateExtractor.Resolve(suffix, SelectedTextResult.Failure(state, "test")) is null,
+                "Do not replace a protected, selected or truncated range.");
+        True(ReferenceEquals(suffix, CaretWordCandidateExtractor.Resolve(suffix,
+            SelectedTextResult.Failure(SelectedTextState.Unsupported, "test"))), "Keep buffer without a text provider.");
+        var whole = CaretWordCandidateExtractor.Resolve(suffix, "слово црщь");
+        Equal("црщь", whole?.Text ?? "");
+        True(whole!.CharactersToDelete == 4, "Delete the entire word.");
+        Equal("whom", new LayoutMapper().ConvertLayout(whole.Text));
+        var spaced = CaretWordCandidateExtractor.Resolve(new CorrectionCandidate("hbdtn", ' '), "ghbdtn ");
+        Equal("ghbdtn", spaced?.Text ?? "");
+        True(spaced!.CharactersToDelete == 7, "Include the space.");
+        True(ReferenceEquals(suffix, CaretWordCandidateExtractor.Resolve(suffix, "ц рщь")), "Keep exact buffer.");
+        True(ReferenceEquals(suffix, CaretWordCandidateExtractor.Resolve(suffix, "слово:рщь")), "Keep punctuation outside.");
+        True(CaretWordCandidateExtractor.Resolve(suffix, "чужое") is null, "Reject stale input.");
+        True(CaretWordCandidateExtractor.Resolve(suffix, "црщь ") is null, "Reject a changed boundary.");
+        True(CaretWordCandidateExtractor.Resolve(suffix, "црщь  ") is null, "Reject two spaces.");
+        True(CaretWordCandidateExtractor.Resolve(suffix, "xрщь") is null, "Do not extend mixed text.");
         var plain = CaretWordCandidateExtractor.Extract(
             "Я написал ghbdtn") ??
             throw new InvalidOperationException(
@@ -8264,6 +8290,10 @@ var tests = new (string Name, Action Run)[]
         var copySequence =
             InputInjector.CreateClipboardCopySequence();
         EqualInt(4, copySequence.Count);
+        var selectWord = InputInjector.CreateClipboardCopySequence(selectPreviousWord: true);
+        True(selectWord.Select(step => (int)step.Value).SequenceEqual(
+            new[] { 0x11, 0x10, 0x25, 0x25, 0x10, 0x43, 0x43, 0x11 }),
+            "Select one word, release Shift before copying and release Ctrl.");
         EqualInt(0x11, copySequence[0].Value);
         EqualValue(
             InputSequenceAction.VirtualKeyDown,

@@ -306,11 +306,23 @@ internal sealed class ApplicationsSettingsControl : UserControl
         var selectedKey = CurrentApplicationIdentity is null
             ? null
             : GetApplicationKey(CurrentApplicationIdentity);
+        _applicationChoices.RemoveAll(choice => !choice.RequiresDecision);
         foreach (var application in applications)
         {
             UpsertApplicationChoice(
                 application,
                 requiresDecision: false);
+        }
+
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (row.Tag is ApplicationRowState { HasProfile: true } profile &&
+                !_applicationChoices.Any(choice => string.Equals(
+                    choice.Application.ProcessName, profile.ProcessName, StringComparison.OrdinalIgnoreCase)))
+            {
+                UpsertApplicationChoice(new ForegroundApplicationIdentity(
+                    0, profile.ProcessName, profile.ExecutablePath), requiresDecision: false);
+            }
         }
 
         RebindApplicationPicker(selectedKey);

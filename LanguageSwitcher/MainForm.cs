@@ -122,8 +122,6 @@ public sealed class MainForm : Form
         LoadSettings();
 
         _globalInputController.StatusChanged += UpdateGlobalStatus;
-        _applicationTracker.CurrentApplicationChanged +=
-            OnCurrentApplicationChanged;
         _learningSignalStore.Changed += OnLearningSignalsChanged;
     }
 
@@ -543,8 +541,6 @@ public sealed class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs eventArgs)
     {
         _globalInputController.StatusChanged -= UpdateGlobalStatus;
-        _applicationTracker.CurrentApplicationChanged -=
-            OnCurrentApplicationChanged;
         _learningSignalStore.Changed -= OnLearningSignalsChanged;
         base.OnFormClosed(eventArgs);
     }
@@ -691,8 +687,6 @@ public sealed class MainForm : Form
             _applicationsSettings.LoadApplications(
                 settings.ApplicationProfiles,
                 settings.UnverifiedInputApplications);
-            _applicationsSettings.SetApplicationChoices(
-                _applicationTracker.GetApplicationChoices());
             _exceptionsSettings.LoadWords(settings.ExcludedWords);
             _replacementsSettings.LoadRules(settings.UserRules);
             _hotkeysSettings.LoadHotkeys(
@@ -1082,18 +1076,6 @@ public sealed class MainForm : Form
         }
     }
 
-    private void OnCurrentApplicationChanged(
-        ForegroundApplicationIdentity application)
-    {
-        RunOnUiThread(() =>
-        {
-            _applicationsSettings.AddDetectedApplication(
-                application,
-                requiresDecision: false,
-                select: false);
-            RefreshHeader();
-        });
-    }
 
     private void UpdateGlobalStatus(string status)
     {

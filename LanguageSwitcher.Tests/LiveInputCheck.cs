@@ -15,7 +15,7 @@ namespace LanguageSwitcher.Tests;
 
 // Explicit opt-in only: uses a separate test editor process and the production
 // hook/controller/injector. Never reads or types into another application.
-internal static class LiveInputCheck
+internal static partial class LiveInputCheck
 {
     public static int Run(bool target, string? pipeName = null)
     {
@@ -163,6 +163,146 @@ internal static class LiveInputCheck
         }
     }
 
+    private static Scenario[] StandardCases() => new[]
+    {
+        new Scenario("Automatic whole Russian word", "00000409", "ghbdtn ", "привет ", 35),
+        new Scenario("Context-free Russian pronoun", "00000409", "vyt ", "мне ", 35),
+        new Scenario("Context-free Russian conversational word", "00000409", "kflyj ", "ладно ", 35),
+        new Scenario("Context-free Russian verb", "00000409", "pyftim ", "знаешь ", 35),
+        new Scenario("Context-free Russian imperative", "00000409", "yfgbib ", "напиши ", 35),
+        new Scenario("Fast continuation after pronoun", "00000409", "vyt ghbdtn ", "мне привет ", 5, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Fast continuation after conversational word", "00000409", "kflyj ghbdtn ", "ладно привет ", 5, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Fast continuation after verb", "00000409", "pyftim ghbdtn ", "знаешь привет ", 5, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Fast continuation after imperative", "00000409", "yfgbib ghbdtn ", "напиши привет ", 5, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Polish overlapping Space keeps both words", "00000415", "e;t dct ", "уже все ", 32,
+            OverlapSpaceWithNextKey: true),
+        new Scenario("Polish overlapping Space skips expired handoff", "00000415", "e;t d", "e;t d", 32,
+            OverlapSpaceWithNextKey: true, AnalysisDelayMilliseconds: 70),
+        new Scenario("Polish overlapping Space respects a late Shift", "00000415", "e;t D", "e;t D", 32,
+            OverlapSpaceWithNextKey: true),
+#if EXPERIMENTAL_DIRECT_INPUT
+        new Scenario("Polish overlapping Space never writes into another field", "00000415", "e;t d", "e;t ", 32,
+            OverlapSpaceWithNextKey: true, ChangeFieldBeforeDispatch: true),
+        new Scenario("Polish overlapping Space drops a key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
+            OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true),
+        new Scenario("Polish overlapping Space drops an expired key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
+            OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true, AnalysisDelayMilliseconds: 70),
+#endif
+        new Scenario("Correct English and collision words stay unchanged", "00000409", "apple hello here ", "apple hello here ", 35),
+        new Scenario("Correct Russian collision word stays unchanged", "00000419", "here ", "руку ", 35),
+        new Scenario("Automatic whole English word", "00000419", "amazing ", "amazing ", 35),
+        new Scenario("English replacement never keeps a Russian prefix", "00000419", "table ", "table ", 35),
+        new Scenario("Russian replacement never keeps a Latin prefix", "00000409", "yfghbvth ", "например ", 35),
+        new Scenario(
+            "Delayed paste cannot receive previous clipboard text",
+            "00000419",
+            "table ",
+            "table ",
+            35,
+            PasteDelayMilliseconds: 250,
+            PreviousClipboard: "j,hfnysq обратный"),
+        new Scenario(
+            "Premature clipboard reader cannot confirm target paste",
+            "00000419",
+            "table ",
+            "table ",
+            35,
+            PasteDelayMilliseconds: 250,
+            PreviousClipboard: "observer-old",
+            PrematureClipboardRead: true),
+        new Scenario(
+            "Post-dispatch reader cannot consume target paste",
+            "00000419",
+            "table ",
+            "table ",
+            35,
+            PasteDelayMilliseconds: 250,
+            PreviousClipboard: "observer-late",
+            PrematureClipboardRead: true,
+            ClipboardReadDelayMilliseconds: 80),
+        new Scenario("Rapid corrections never corrupt input", "00000419", "table table table table ", null, 5),
+        new Scenario("Reopen token with Backspace", "00000419", "ama \bzing ", "amazing ", 35),
+        new Scenario("Known Russian phrase", "00000409", "[fyf ye ds b leiybks ", "хана ну вы и душнилы ", 35),
+        new Scenario("User clarified Russian phrase", "00000409", "[fyf ds leiybks ", "хана вы душнилы ", 35),
+        new Scenario("Fast word", "00000419", "amazing ", "amazing ", 5),
+        new Scenario("Kept word releases next input after 2 ms", "00000409", "amazing test ", "amazing test ", 35, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Next word after 2 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 2),
+        new Scenario("Next word after 5 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 5),
+        new Scenario("Next word after 10 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 10),
+        new Scenario("Next word after 20 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 20),
+        new Scenario("Next word after 35 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 35),
+        new Scenario("Enter keeps previous line", "00000409", "hello \rghbdtn ", "hello \r\nпривет ", 35),
+        new Scenario("Safety WordBreak missing prefix", "00000419", "hom~\u0013", "whom", 35,
+            Seed: "ц", ExpectedSelection: "", PreviousClipboard: "fixture"),
+        new Scenario("Safety WordBreak cycle", "00000419", "whom~\u0013~\u0013", "црщь", 35,
+            ExpectedSelection: "", PreviousClipboard: "fixture"),
+        new Scenario("Safety WordBreak previous word", "00000419", "whom~\u0013", "test whom", 35,
+            Seed: "test ", PreviousClipboard: "fixture"),
+        new Scenario("Safety WordBreak selection", "00000419", "~\u0014", "hello world", 35,
+            Seed: "руддщ цщкдв", SelectAll: true, ExpectedSelection: "hello world"),
+        new Scenario("Safety WordBreak trailing space", "00000419", "tot ~\u0013", "tot ", 35,
+            PreviousClipboard: "fixture"),
+        new Scenario("Break reverses automatic correction", "00000409", "ghbdtn ~\u0013", "ghbdtn ", 35),
+        new Scenario("Break still cycles", "00000409", "ghbdtn ~\u0013~\u0013", "привет ", 35),
+        new Scenario("Manual correction keeps analysis in sync", "00000419", "ama~\u0013", "ama", 35, "ama"),
+        new Scenario("Continue manually corrected current word", "00000419", "ama~\u0013zing ", "amazing ", 35),
+        new Scenario("Very fast phrase preserves every character", "00000409", "[fyf ye ds b leiybks ", null, 5),
+        new Scenario("Rapid phrase preserves every character", "00000409", "[fyf ye ds b leiybks ", null, 15),
+        new Scenario("Safety ambiguous Latin stays unchanged", "00000409", "tot ", "tot ", 35),
+        new Scenario("Safety uppercase Latin stays unchanged", "00000409", "TOT ", "TOT ", 35),
+        new Scenario("Safety focus churn preserves the whole word", "00000419", "pder ", "звук ", 35,
+            ChangeVirtualFocusAfterFirstCharacter: true),
+        new Scenario("Safety focus churn recovers after a boundary", "00000419", "pder ghbdtn ", "звук привет ", 35,
+            ChangeVirtualFocusAfterFirstCharacter: true),
+        new Scenario("Safety focus churn still permits explicit Break", "00000419", "pder~\u0013", "pder", 35,
+            ChangeVirtualFocusAfterFirstCharacter: true),
+        new Scenario("Safety held Space preserves every separator", "00000409", "ghbdtn ", "ghbdtn   ", 35,
+            BoundaryDownCount: 3),
+        new Scenario("Safety held Space recovers for the next word", "00000409", "ghbdtn ghbdtn ", "ghbdtn   привет ", 35,
+            BoundaryDownCount: 3),
+        new Scenario("Safety held Enter preserves the previous word", "00000409", "ghbdtn\r", "ghbdtn\r\n\r\n\r\n", 35,
+            BoundaryDownCount: 3),
+        new Scenario("Safety held Tab never edits the previous field", "00000409", "ghbdtn\t", "ghbdtn", 35,
+            BoundaryDownCount: 3),
+        new Scenario("Safety Break converts ambiguous Latin", "00000409", "tot~\u0013", "еще", 35),
+        new Scenario("Safety image clipboard survives replacement", "00000409", "ghbdtn ", "привет ", 35,
+            ClipboardFixture: "image"),
+        new Scenario("Safety composite clipboard survives replacement", "00000409", "ghbdtn ", "привет ", 35,
+            ClipboardFixture: "composite"),
+#if EXPERIMENTAL_DIRECT_INPUT
+        new Scenario("Safety external copy survives direct replacement", "00000409", "ghbdtn ", "привет ", 35,
+            ExternalCopyBeforeDispatch: true),
+        new Scenario("Safety unavailable clipboard does not prevent direct replacement", "00000409", "ghbdtn ", "привет ", 35,
+            PreviousClipboard: "locked clipboard fixture", LockBeforeBoundaryMilliseconds: 500),
+        new Scenario("Safety clipboard contention leaves direct replacement intact", "00000409", "ghbdtn ", "привет ", 35,
+            PreviousClipboard: "restore contention fixture", LockBeforeBoundaryMilliseconds: 1000, SettleMilliseconds: 1900),
+        new Scenario("Direct selection converts and stays selected", "00000419", "~\u0014", "hello world", 35,
+            Seed: "руддщ цщкдв", SelectAll: true, ExpectedSelection: "hello world"),
+        new Scenario("Direct selection cycles literal dead key", "00000419", "~\u0014~\u0014", "Ёа", 35,
+            Seed: "Ёа", SelectAll: true, ExpectedSelection: "Ёа"),
+        new Scenario("Direct Polish selection cycles literal dead key", "00000415", "~\u0014~\u0014", "Ёа", 35,
+            Seed: "Ёа", SelectAll: true, ExpectedSelection: "Ёа"),
+        new Scenario("Direct CapsLock keeps lowercase replacement", "00000409", "ghbdtn ", "привет ", 35,
+            CapsLock: true),
+        new Scenario("Direct CapsLock keeps uppercase replacement", "00000409", "GHBDTN ", "ПРИВЕТ ", 35,
+            CapsLock: true),
+        new Scenario("Direct unsupported selection stays intact", "00000419", "~\u0014", "руддщ🙂", 35,
+            Seed: "руддщ🙂", SelectAll: true, ExpectedSelection: "руддщ🙂"),
+        new Scenario("Direct focus change never edits another field", "00000409", "ghbdtn ", "ghbdtn ", 35,
+            ChangeFieldBeforeDispatch: true),
+#else
+        new Scenario("Safety external copy cancels undispatched replacement", "00000409", "ghbdtn ", "ghbdtn ", 35,
+            ExternalCopyBeforeDispatch: true),
+        new Scenario("Safety unavailable clipboard never deletes input", "00000409", "ghbdtn ", "ghbdtn ", 35,
+            PreviousClipboard: "locked clipboard fixture", LockBeforeBoundaryMilliseconds: 500),
+        new Scenario("Safety restore survives clipboard contention", "00000409", "ghbdtn ", "привет ", 35,
+            PreviousClipboard: "restore contention fixture", LockRestoreMilliseconds: 600, SettleMilliseconds: 1900),
+#endif
+        new Scenario("Shift Enter preserves line", "00000409", "ghbdtn\u0015", "привет\r\n", 35),
+        new Scenario("Safety delayed paste never receives old clipboard", "00000409", "ghbdtn ", "привет ", 35,
+            PreviousClipboard: "old clipboard fixture", PasteDelayMilliseconds: 1000, SettleMilliseconds: 1600)
+    };
+
     private static async Task CheckScenarios(Control dispatcher)
     {
         var name = "LanguageSwitcher.LiveTest." + Guid.NewGuid().ToString("N");
@@ -215,140 +355,20 @@ internal static class LiveInputCheck
         var liveFilter = Environment.GetEnvironmentVariable("LS_LIVE_FILTER");
         try
         {
-            foreach (var scenario in new[]
-            {
-                new Scenario("Automatic whole Russian word", "00000409", "ghbdtn ", "привет ", 35),
-                new Scenario("Context-free Russian pronoun", "00000409", "vyt ", "мне ", 35),
-                new Scenario("Context-free Russian conversational word", "00000409", "kflyj ", "ладно ", 35),
-                new Scenario("Context-free Russian verb", "00000409", "pyftim ", "знаешь ", 35),
-                new Scenario("Context-free Russian imperative", "00000409", "yfgbib ", "напиши ", 35),
-                new Scenario("Fast continuation after pronoun", "00000409", "vyt ghbdtn ", "мне привет ", 5, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Fast continuation after conversational word", "00000409", "kflyj ghbdtn ", "ладно привет ", 5, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Fast continuation after verb", "00000409", "pyftim ghbdtn ", "знаешь привет ", 5, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Fast continuation after imperative", "00000409", "yfgbib ghbdtn ", "напиши привет ", 5, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Polish overlapping Space keeps both words", "00000415", "e;t dct ", "уже все ", 32,
-                    OverlapSpaceWithNextKey: true),
-                new Scenario("Polish overlapping Space skips expired handoff", "00000415", "e;t d", "e;t d", 32,
-                    OverlapSpaceWithNextKey: true, AnalysisDelayMilliseconds: 70),
-                new Scenario("Polish overlapping Space respects a late Shift", "00000415", "e;t D", "e;t D", 32,
-                    OverlapSpaceWithNextKey: true),
-#if EXPERIMENTAL_DIRECT_INPUT
-                new Scenario("Polish overlapping Space never writes into another field", "00000415", "e;t d", "e;t ", 32,
-                    OverlapSpaceWithNextKey: true, ChangeFieldBeforeDispatch: true),
-                new Scenario("Polish overlapping Space drops a key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
-                    OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true),
-                new Scenario("Polish overlapping Space drops an expired key after virtual focus changes", "00000415", "e;t d", "e;t ", 32,
-                    OverlapSpaceWithNextKey: true, ChangeVirtualFieldBeforeDispatch: true, AnalysisDelayMilliseconds: 70),
-#endif
-                new Scenario("Correct English and collision words stay unchanged", "00000409", "apple hello here ", "apple hello here ", 35),
-                new Scenario("Correct Russian collision word stays unchanged", "00000419", "here ", "руку ", 35),
-                new Scenario("Automatic whole English word", "00000419", "amazing ", "amazing ", 35),
-                new Scenario("English replacement never keeps a Russian prefix", "00000419", "table ", "table ", 35),
-                new Scenario("Russian replacement never keeps a Latin prefix", "00000409", "yfghbvth ", "например ", 35),
-                new Scenario(
-                    "Delayed paste cannot receive previous clipboard text",
-                    "00000419",
-                    "table ",
-                    "table ",
-                    35,
-                    PasteDelayMilliseconds: 250,
-                    PreviousClipboard: "j,hfnysq обратный"),
-                new Scenario(
-                    "Premature clipboard reader cannot confirm target paste",
-                    "00000419",
-                    "table ",
-                    "table ",
-                    35,
-                    PasteDelayMilliseconds: 250,
-                    PreviousClipboard: "observer-old",
-                    PrematureClipboardRead: true),
-                new Scenario(
-                    "Post-dispatch reader cannot consume target paste",
-                    "00000419",
-                    "table ",
-                    "table ",
-                    35,
-                    PasteDelayMilliseconds: 250,
-                    PreviousClipboard: "observer-late",
-                    PrematureClipboardRead: true,
-                    ClipboardReadDelayMilliseconds: 80),
-                new Scenario("Rapid corrections never corrupt input", "00000419", "table table table table ", null, 5),
-                new Scenario("Reopen token with Backspace", "00000419", "ama \bzing ", "amazing ", 35),
-                new Scenario("Known Russian phrase", "00000409", "[fyf ye ds b leiybks ", "хана ну вы и душнилы ", 35),
-                new Scenario("User clarified Russian phrase", "00000409", "[fyf ds leiybks ", "хана вы душнилы ", 35),
-                new Scenario("Fast word", "00000419", "amazing ", "amazing ", 5),
-                new Scenario("Kept word releases next input after 2 ms", "00000409", "amazing test ", "amazing test ", 35, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Next word after 2 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 2),
-                new Scenario("Next word after 5 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 5),
-                new Scenario("Next word after 10 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 10),
-                new Scenario("Next word after 20 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 20),
-                new Scenario("Next word after 35 ms", "00000409", "ghbdtn ghbdtn ", "привет привет ", 35, DelayAfterSpaceMilliseconds: 35),
-                new Scenario("Enter keeps previous line", "00000409", "hello \rghbdtn ", "hello \r\nпривет ", 35),
-                new Scenario("Break reverses automatic correction", "00000409", "ghbdtn ~\u0013", "ghbdtn ", 35),
-                new Scenario("Break still cycles", "00000409", "ghbdtn ~\u0013~\u0013", "привет ", 35),
-                new Scenario("Manual correction keeps analysis in sync", "00000419", "ama~\u0013", "ama", 35, "ama"),
-                new Scenario("Continue manually corrected current word", "00000419", "ama~\u0013zing ", "amazing ", 35),
-                new Scenario("Very fast phrase preserves every character", "00000409", "[fyf ye ds b leiybks ", null, 5),
-                new Scenario("Rapid phrase preserves every character", "00000409", "[fyf ye ds b leiybks ", null, 15),
-                new Scenario("Safety ambiguous Latin stays unchanged", "00000409", "tot ", "tot ", 35),
-                new Scenario("Safety uppercase Latin stays unchanged", "00000409", "TOT ", "TOT ", 35),
-                new Scenario("Safety focus churn preserves the whole word", "00000419", "pder ", "звук ", 35,
-                    ChangeVirtualFocusAfterFirstCharacter: true),
-                new Scenario("Safety focus churn recovers after a boundary", "00000419", "pder ghbdtn ", "звук привет ", 35,
-                    ChangeVirtualFocusAfterFirstCharacter: true),
-                new Scenario("Safety focus churn still permits explicit Break", "00000419", "pder~\u0013", "pder", 35,
-                    ChangeVirtualFocusAfterFirstCharacter: true),
-                new Scenario("Safety held Space preserves every separator", "00000409", "ghbdtn ", "ghbdtn   ", 35,
-                    BoundaryDownCount: 3),
-                new Scenario("Safety held Space recovers for the next word", "00000409", "ghbdtn ghbdtn ", "ghbdtn   привет ", 35,
-                    BoundaryDownCount: 3),
-                new Scenario("Safety held Enter preserves the previous word", "00000409", "ghbdtn\r", "ghbdtn\r\n\r\n\r\n", 35,
-                    BoundaryDownCount: 3),
-                new Scenario("Safety held Tab never edits the previous field", "00000409", "ghbdtn\t", "ghbdtn", 35,
-                    BoundaryDownCount: 3),
-                new Scenario("Safety Break converts ambiguous Latin", "00000409", "tot~\u0013", "еще", 35),
-                new Scenario("Safety image clipboard survives replacement", "00000409", "ghbdtn ", "привет ", 35,
-                    ClipboardFixture: "image"),
-                new Scenario("Safety composite clipboard survives replacement", "00000409", "ghbdtn ", "привет ", 35,
-                    ClipboardFixture: "composite"),
-#if EXPERIMENTAL_DIRECT_INPUT
-                new Scenario("Safety external copy survives direct replacement", "00000409", "ghbdtn ", "привет ", 35,
-                    ExternalCopyBeforeDispatch: true),
-                new Scenario("Safety unavailable clipboard does not prevent direct replacement", "00000409", "ghbdtn ", "привет ", 35,
-                    PreviousClipboard: "locked clipboard fixture", LockBeforeBoundaryMilliseconds: 500),
-                new Scenario("Safety clipboard contention leaves direct replacement intact", "00000409", "ghbdtn ", "привет ", 35,
-                    PreviousClipboard: "restore contention fixture", LockBeforeBoundaryMilliseconds: 1000, SettleMilliseconds: 1900),
-                new Scenario("Direct selection converts and stays selected", "00000419", "~\u0014", "hello world", 35,
-                    Seed: "руддщ цщкдв", SelectAll: true, ExpectedSelection: "hello world"),
-                new Scenario("Direct selection cycles literal dead key", "00000419", "~\u0014~\u0014", "Ёа", 35,
-                    Seed: "Ёа", SelectAll: true, ExpectedSelection: "Ёа"),
-                new Scenario("Direct Polish selection cycles literal dead key", "00000415", "~\u0014~\u0014", "Ёа", 35,
-                    Seed: "Ёа", SelectAll: true, ExpectedSelection: "Ёа"),
-                new Scenario("Direct CapsLock keeps lowercase replacement", "00000409", "ghbdtn ", "привет ", 35,
-                    CapsLock: true),
-                new Scenario("Direct CapsLock keeps uppercase replacement", "00000409", "GHBDTN ", "ПРИВЕТ ", 35,
-                    CapsLock: true),
-                new Scenario("Direct unsupported selection stays intact", "00000419", "~\u0014", "руддщ🙂", 35,
-                    Seed: "руддщ🙂", SelectAll: true, ExpectedSelection: "руддщ🙂"),
-                new Scenario("Direct focus change never edits another field", "00000409", "ghbdtn ", "ghbdtn ", 35,
-                    ChangeFieldBeforeDispatch: true),
-#else
-                new Scenario("Safety external copy cancels undispatched replacement", "00000409", "ghbdtn ", "ghbdtn ", 35,
-                    ExternalCopyBeforeDispatch: true),
-                new Scenario("Safety unavailable clipboard never deletes input", "00000409", "ghbdtn ", "ghbdtn ", 35,
-                    PreviousClipboard: "locked clipboard fixture", LockBeforeBoundaryMilliseconds: 500),
-                new Scenario("Safety restore survives clipboard contention", "00000409", "ghbdtn ", "привет ", 35,
-                    PreviousClipboard: "restore contention fixture", LockRestoreMilliseconds: 600, SettleMilliseconds: 1900),
-#endif
-                new Scenario("Shift Enter preserves line", "00000409", "ghbdtn\u0015", "привет\r\n", 35),
-                new Scenario("Safety delayed paste never receives old clipboard", "00000409", "ghbdtn ", "привет ", 35,
-                    PreviousClipboard: "old clipboard fixture", PasteDelayMilliseconds: 1000, SettleMilliseconds: 1600)
-            }.Where(scenario => scenario.Layout != "00000415" ||
+            foreach (var scenario in _releaseRun ? ReleaseCases() : StandardCases()
+             .Where(scenario => scenario.Layout != "00000415" ||
                                KeyboardLayoutService.GetLoadedLayouts().Any(KeyboardLayoutService.IsPolishLayout))
              .Where(scenario => string.IsNullOrEmpty(liveFilter) ||
                 scenario.Name.Contains(liveFilter, StringComparison.OrdinalIgnoreCase)))
             {
                 checkedScenarios++;
+                if (_releaseRun && scenario.Keys.Contains('\u0016') && (GetKeyState(0x90) & 1) == 0)
+                {
+                    failures.Add(scenario.Name + ": NumLock is off");
+                    ReportResult(scenario, "SKIP", null, "NumLockOff");
+                    continue;
+                }
+                EditorState? observed = null;
                 await writer.WriteLineAsync(JsonSerializer.Serialize(
                     new EditorCommand(
                         "Reset",
@@ -363,8 +383,25 @@ internal static class LiveInputCheck
                        focusDeadline.Elapsed < TimeSpan.FromSeconds(15))
                     await Task.Delay(100);
                 await Task.Delay(100);
+                if (GetForegroundWindow().ToInt64() != initial.Window)
+                    throw new InvalidOperationException("Test editor did not acquire focus.");
                 dispatcher.Invoke(() => SetCapsLock(scenario.CapsLock));
                 await Task.Delay(100);
+                if (_releaseRun)
+                {
+                    // Activation can restore the previous field's input language after Reset.
+                    var languageId = Convert.ToInt32(scenario.Layout, 16) & 0xffff;
+                    if (((long)KeyboardLayoutService.GetActiveContext().KeyboardLayout & 0xffff) != languageId)
+                    {
+                        Console.WriteLine($"Restoring test layout after activation: {scenario.Name}");
+                        await Request("Layout", scenario.Layout);
+                        await Task.Delay(100);
+                    }
+                    var active = KeyboardLayoutService.GetActiveContext();
+                    if (active.ForegroundWindow.ToInt64() != initial.Window ||
+                        ((long)active.KeyboardLayout & 0xffff) != languageId)
+                        throw new InvalidOperationException($"Unexpected starting field or layout: {scenario.Name}");
+                }
                 if (scenario.PreviousClipboard is { } previousClipboard)
                 {
                     dispatcher.Invoke(() =>
@@ -379,9 +416,11 @@ internal static class LiveInputCheck
                 if (scenario.ClipboardFixture is { } transferableFixture)
                     LiveClipboardFixture.VerifyFromAnotherSta(transferableFixture);
                 using var log = new DiagnosticLog(Path.Combine(directory, scenario.Name, "logs"));
-                log.RecognitionJournal.SetEnabled(true);
+                log.RecognitionJournal.SetEnabled(!_releaseRun);
                 using var tracker = new ForegroundApplicationTracker();
                 var settings = new UserSettingsStore(log, Path.Combine(directory, scenario.Name));
+                if (scenario.Name.StartsWith("Safety WordBreak ", StringComparison.Ordinal))
+                    settings.Save(new LanguageSwitcherSettings { DefaultMode = ApplicationCorrectionMode.ManualOnly });
                 GlobalInputController? controller = null;
                 using var clipboardPublished =
                     scenario.PrematureClipboardRead || scenario.LockRestoreMilliseconds > 0
@@ -437,14 +476,36 @@ internal static class LiveInputCheck
                     for (var index = 0; index < scenario.Keys.Length; index++)
                     {
                         var character = scenario.Keys[index];
-                        if (character == '~') { await Task.Delay(700); continue; }
+                        if (character == '~')
+                        {
+                            await Task.Delay(700);
+                            if (scenario.Name == "Safety WordBreak cycle" && index > 4 &&
+                                (await Request("Read")).Text != "whom")
+                                throw new InvalidOperationException("First Break did not convert the word.");
+                            continue;
+                        }
                         if (GetForegroundWindow().ToInt64() != initial.Window)
-                            throw new InvalidOperationException("Focus left the test editor; input stopped.");
+                            throw new OperationCanceledException("Focus left the test editor; input stopped.");
                         var key = character switch
                         {
                             ' ' => (byte)0x20,
                             '[' => (byte)0xDB,
                             ';' => (byte)0xBA,
+                            '\'' => (byte)0xDE,
+                            '`' => (byte)0xC0,
+                            ',' => (byte)0xBC,
+                            '.' => (byte)0xBE,
+                            ']' => (byte)0xDD,
+                            '/' => (byte)0xBF,
+                            '\\' => (byte)0xDC,
+                            '-' => (byte)0xBD,
+                            ':' => (byte)0xBA,
+                            '@' => (byte)0x32,
+                            '!' => (byte)0x31,
+                            '%' => (byte)0x35,
+                            '\u0016' => (byte)0x6E,
+                            '\u0017' => (byte)0x63,
+                            '\u0018' => (byte)0x60,
                             '\b' => (byte)0x08,
                             '\r' => (byte)0x0D,
                             '\t' => (byte)0x09,
@@ -490,7 +551,7 @@ internal static class LiveInputCheck
                         if (character == ' ' && scenario.LockBeforeBoundaryMilliseconds > 0)
                             clipboardLock = HoldClipboardAsync(null, 0, scenario.LockBeforeBoundaryMilliseconds);
                         var shift = (char.IsLetter(character) && (char.IsUpper(character) != scenario.CapsLock)) ||
-                                    character is '\u0014' or '\u0015';
+                                    character is '\u0014' or '\u0015' or ':' or '@' or '!' or '%';
                         if (shift) KeybdEvent(0x10, (byte)MapVirtualKey(0x10, 0), 0, 0x4C535445);
                         var downCount = !repeatedBoundarySent && character is ' ' or '\r' or '\t'
                             ? scenario.BoundaryDownCount : 1;
@@ -516,6 +577,9 @@ internal static class LiveInputCheck
                     await clipboardLock.WaitAsync(TimeSpan.FromSeconds(4));
                     await Task.Delay(scenario.SettleMilliseconds);
                     var actual = await Request("Read");
+                    observed = actual;
+                    if (scenario.Name.StartsWith("Safety WordBreak ", StringComparison.Ordinal))
+                        Console.WriteLine($"{scenario.Name}: copy requests = {actual.CopyRequests}");
                     var matches = scenario.Expected is { } expected
                         ? actual.Text == expected
                         : new LayoutMapper().ConvertToEnglish(actual.Text) == scenario.Keys;
@@ -532,9 +596,7 @@ internal static class LiveInputCheck
                         if (actualClipboard != expectedClipboard)
                         {
                             throw new InvalidOperationException(
-                                $"{scenario.Name}: expected clipboard " +
-                                $"{JsonSerializer.Serialize(expectedClipboard)}, " +
-                                $"actual {JsonSerializer.Serialize(actualClipboard)}.");
+                                $"{scenario.Name}: clipboard was not preserved.");
                         }
                     }
                     if (scenario.ExpectedAnalysis is { } analysis && controller!.CurrentAnalysisToken != analysis)
@@ -545,9 +607,12 @@ internal static class LiveInputCheck
                         (string)dispatcher.Invoke(Clipboard.GetText) != "external copy fixture")
                         throw new InvalidOperationException("The newer external copy was overwritten.");
                     Console.WriteLine("PASS live  " + scenario.Name);
+                    if (_releaseRun) ReportResult(scenario, "PASS", actual, "");
                 }
-                catch (Exception exception) when (scenario.Name.StartsWith("Safety ", StringComparison.Ordinal))
+                catch (Exception exception) when (exception is not OperationCanceledException &&
+                    (_releaseRun || scenario.Name.StartsWith("Safety ", StringComparison.Ordinal)))
                 {
+                    if (_releaseRun) ReportResult(scenario, "FAIL", observed, exception.GetType().Name);
                     failures.Add($"{scenario.Name}: {exception.Message}");
                     Console.WriteLine("FAIL live  " + failures[^1]);
                 }
@@ -558,7 +623,7 @@ internal static class LiveInputCheck
                 "selection", "copy", "shift-tab" })
             {
                 var replayName = "Safety deferred replay " + replayCase;
-                if (!string.IsNullOrEmpty(liveFilter) &&
+                if (_releaseRun || !string.IsNullOrEmpty(liveFilter) &&
                     !replayName.Contains(liveFilter, StringComparison.OrdinalIgnoreCase))
                     continue;
                 checkedScenarios++;
@@ -577,7 +642,7 @@ internal static class LiveInputCheck
             foreach (var releaseCase in new[] { "same virtual field", "changed virtual field", "confirmed promotion" })
             {
                 var rolloverName = "Safety rollover release " + releaseCase;
-                if (!string.IsNullOrEmpty(liveFilter) &&
+                if (_releaseRun || !string.IsNullOrEmpty(liveFilter) &&
                     !rolloverName.Contains(liveFilter, StringComparison.OrdinalIgnoreCase)) continue;
                 checkedScenarios++;
                 try
@@ -595,7 +660,7 @@ internal static class LiveInputCheck
             foreach (var copyCase in new[] { "same", "change", "cancel", "image", "composite", "foreign" })
             {
                 var copyName = "Safety clipboard selection " + copyCase;
-                if (!string.IsNullOrEmpty(liveFilter) &&
+                if (_releaseRun || !string.IsNullOrEmpty(liveFilter) &&
                     !copyName.Contains(liveFilter, StringComparison.OrdinalIgnoreCase)) continue;
                 checkedScenarios++;
                 try

@@ -77,7 +77,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             _userSettingsStore.SettingsDirectory);
         _applicationTracker = new ForegroundApplicationTracker(
             _foregroundApplicationService);
-        _applicationTracker.Start();
         _globalInputController = new GlobalInputController(
             _diagnosticLog,
             _userSettingsStore,
@@ -315,7 +314,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         try
         {
-            _globalInputController.Start();
+            ResumeInput();
         }
         catch (Exception exception)
         {
@@ -333,6 +332,20 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void ResumeInput()
+    {
+        try
+        {
+            _applicationTracker.Start();
+            _globalInputController.Start();
+        }
+        finally
+        {
+            if (!_globalInputController.IsRunning) _applicationTracker.Stop();
+            else if (_deferredAccessNotifications.HasPending) _focusLossNotificationTimer.Start();
+        }
+    }
+
     private void OnMainFormPauseToggleRequested() => TogglePause(fromSettings: true);
 
     private void TogglePause(bool fromSettings)
@@ -341,12 +354,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             if (_globalInputController.IsRunning)
             {
+                _focusLossNotificationTimer.Stop();
+                _applicationTracker.Stop();
                 _globalInputController.Stop();
                 _diagnosticLog.Info(fromSettings ? "ApplicationPausedFromSettings" : "ApplicationPausedFromTray");
             }
             else
             {
-                _globalInputController.Start();
+                ResumeInput();
                 _diagnosticLog.Info(fromSettings ? "ApplicationResumedFromSettings" : "ApplicationResumedFromTray");
             }
         }
@@ -416,7 +431,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (notificationsEnabled &&
                 _deferredAccessNotifications.Schedule(context))
             {
-                _focusLossNotificationTimer.Start();
+                if (_globalInputController.IsRunning) _focusLossNotificationTimer.Start();
                 _diagnosticLog.Info("UnverifiedInputNotificationScheduled", new
                 {
                     Application = application,
@@ -560,6 +575,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         object? sender,
         EventArgs eventArgs)
     {
+        if (!_globalInputController.IsRunning) return;
         var foregroundApplication =
             _applicationTracker.GetForegroundApplicationIdentity();
         var context = _deferredAccessNotifications

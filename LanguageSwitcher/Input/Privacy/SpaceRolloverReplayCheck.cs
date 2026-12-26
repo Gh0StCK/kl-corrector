@@ -5,6 +5,9 @@ internal sealed class SpaceRolloverReplayCheck(
     Func<CancellationToken, ValueTask<InputPrivacyResult>> readFocus)
 {
     private InputFocusIdentity _expectedFocus = initialFocus;
+#if BREAK_SELECTION
+    internal volatile Func<CancellationToken, ValueTask<bool>>? BeforeWordReplay;
+#endif
 
     internal static bool CanHoldInput(InputFocusIdentity focus) =>
         !focus.FocusId.StartsWith("allowed-native:", StringComparison.Ordinal);
@@ -20,8 +23,13 @@ internal sealed class SpaceRolloverReplayCheck(
     {
         var actual = await readFocus(cancellationToken).ConfigureAwait(false);
         var expected = Volatile.Read(ref _expectedFocus);
-        return actual.State == InputPrivacyState.Safe && actual.FocusIdentity is not null &&
+        var sameField = actual.State == InputPrivacyState.Safe && actual.FocusIdentity is not null &&
             (actual.FocusIdentity == expected ||
              ReferenceEquals(actual.ContinuedFromUiAutomationFocus, expected));
+#if BREAK_SELECTION
+        if (sameField && BeforeWordReplay is { } recover)
+            return await recover(cancellationToken).ConfigureAwait(false);
+#endif
+        return sameField;
     }
 }

@@ -258,11 +258,10 @@ internal sealed class UiAutomationSelectionProbe : IDisposable
         var passwordValue = element.GetCurrentPropertyValue(
             AutomationElement.IsPasswordProperty,
             ignoreDefaultValue: true);
-        if (passwordValue == AutomationElement.NotSupported ||
-            passwordValue is true)
+        if (passwordValue is not false)
         {
             return SelectedTextResult.Failure(
-                SelectedTextState.Unavailable,
+                passwordValue is true ? SelectedTextState.Protected : SelectedTextState.Unsupported,
                 "CaretFieldNotSafe");
         }
 
@@ -280,7 +279,7 @@ internal sealed class UiAutomationSelectionProbe : IDisposable
         if (ranges.Length != 1)
         {
             return SelectedTextResult.Failure(
-                SelectedTextState.NoSelection,
+                ranges.Length == 0 ? SelectedTextState.Unsupported : SelectedTextState.NoSelection,
                 "UiAutomationCaretRangeCount");
         }
 
@@ -304,7 +303,11 @@ internal sealed class UiAutomationSelectionProbe : IDisposable
         }
 
         var text = lookbehind.GetText(
-            CaretWordCandidateExtractor.MaximumLookbehindLength);
+            CaretWordCandidateExtractor.MaximumLookbehindLength + 1);
+        if (text.Length > CaretWordCandidateExtractor.MaximumLookbehindLength)
+        {
+            return SelectedTextResult.Failure(SelectedTextState.TooLong, "CaretRangeTruncated");
+        }
         if (text.Length == 0)
         {
             return SelectedTextResult.Failure(
