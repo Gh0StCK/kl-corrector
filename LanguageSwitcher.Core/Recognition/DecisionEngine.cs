@@ -44,6 +44,81 @@ public sealed class DecisionEngine
         UserCorrectionPolicy? userPolicy,
         DetectedLanguage preferredLanguage,
         bool hasLiteralPunctuation)
+        => Evaluate(token, userPolicy, preferredLanguage, hasLiteralPunctuation, null);
+
+    public CorrectionDecision Evaluate(
+        string token,
+        UserCorrectionPolicy? userPolicy,
+        DetectedLanguage preferredLanguage,
+        bool hasLiteralPunctuation,
+        char? lastKeyAlternative)
+    {
+        var whole = EvaluateWord(token, userPolicy, preferredLanguage, hasLiteralPunctuation);
+        if (hasLiteralPunctuation || token.Length <= _recognitionPolicy.MinimumWordLength ||
+            whole.Classification.Kind == TokenKind.UserExcludedWord ||
+            whole.Classification.Kind == TokenKind.UserRule && whole.Original == token)
+            return whole;
+
+        var physical = lastKeyAlternative is '.' or ',' or '?' or '!';
+        if (!physical && token[^1] is not ('.' or ',' or '?' or '!'))
+            return whole;
+        // A physical letter may complete a known word. Do not remove its
+        // last letter merely because the prefix is also a dictionary word.
+        if (whole.OriginalIsKnownWord ||
+            !physical && lastKeyAlternative.HasValue && whole.ShouldCorrect && whole.ReplacementIsKnownWord)
+            return whole;
+
+        // Only split one final key. A second punctuation-shaped key can be
+        // part of the word (e.g. the Russian letter ю), never recurse.
+        var stem = token[..^1];
+        var policy = userPolicy ?? UserCorrectionPolicy.Empty;
+        if (policy.IsExcludedWord(stem))
+            return CreateExcludedDecision(new TokenClassification(
+                TokenKind.UserExcludedWord, true, stem, "UserExcludedWord"), "Excluded:UserExcludedWord");
+
+        var word = EvaluateWord(stem, policy, preferredLanguage, false);
+        if (word.Original == stem && !word.Classification.IsExcluded &&
+            policy.TryGetReplacement(token, out var exact))
+            return CreateUserRuleDecision(token, exact);
+        var userRule = word.Classification.Kind == TokenKind.UserRule;
+        if (!word.ShouldCorrect || word.Original != stem ||
+            !userRule && (word.OriginalIsKnownWord || !word.Replacement.All(char.IsLetter)))
+            return whole;
+        if (!physical)
+        {
+            if (word.ReplacementIsKnownWord) return word;
+            return whole.ShouldCorrect && (whole.ReplacementIsKnownWord ||
+                whole.ReplacementScore >= word.ReplacementScore) ? whole : word;
+        }
+
+        var map = _layoutMapper.DetectDirection(stem) == LayoutConversionDirection.EnglishToRussian
+            ? LayoutMap.EnglishToRussian : LayoutMap.RussianToEnglish;
+        if (!map.TryGetValue(token[^1], out var mapped) || mapped != lastKeyAlternative ||
+            (!userRule && !word.ReplacementIsKnownWord && !whole.ShouldCorrect))
+            return whole;
+        if (userRule && char.IsLetter(token[^1]))
+        {
+            var independent = EvaluateWord(stem, null, preferredLanguage, false);
+            if (!independent.ShouldCorrect || !independent.ReplacementIsKnownWord ||
+                independent.OriginalIsKnownWord || independent.Original != stem)
+                return whole;
+        }
+        if (userRule)
+            return CreateUserRuleDecision(token, word.Replacement + mapped);
+
+        return word with
+        {
+            Original = token,
+            Replacement = word.Replacement + mapped,
+            Classification = word.Classification with { CoreWord = token }
+        };
+    }
+
+    private CorrectionDecision EvaluateWord(
+        string token,
+        UserCorrectionPolicy? userPolicy,
+        DetectedLanguage preferredLanguage,
+        bool hasLiteralPunctuation)
     {
         ArgumentNullException.ThrowIfNull(token);
 
@@ -178,7 +253,8 @@ public sealed class DecisionEngine
         DetectedLanguage preferredLanguage,
         out CorrectionDecision decision)
     {
-        if (layoutKeyDecision.ShouldCorrect && layoutKeyDecision.ReplacementIsKnownWord)
+        var sentencePeriod = layoutKeyDecision.Original.EndsWith('.');
+        if (!sentencePeriod && layoutKeyDecision.ShouldCorrect && layoutKeyDecision.ReplacementIsKnownWord)
         {
             decision = layoutKeyDecision;
             return true;
@@ -186,6 +262,15 @@ public sealed class DecisionEngine
         var punctuationDecision = punctuationInterpretation.IsExcluded
             ? null
             : EvaluateCandidate(punctuationInterpretation, DetectedLanguage.Unknown);
+        // A sentence period can also be the Russian letter ю. Prefer a
+        // known, confidently retained word when both readings are valid.
+        if (sentencePeriod &&
+            punctuationDecision is { OriginalIsKnownWord: true, Action: RecognitionAction.Keep } &&
+            layoutKeyDecision.Original.Length == punctuationDecision.Original.Length + 1)
+        {
+            decision = punctuationDecision;
+            return true;
+        }
         // A confirmed word plus ordinary punctuation beats an unknown word
         // obtained by treating that punctuation as one more Russian letter.
         if (punctuationDecision is not null && !layoutKeyDecision.ReplacementIsKnownWord &&
@@ -454,15 +539,42 @@ public sealed class DecisionEngine
             difference >= contextThresholds.MinimumScoreDifference &&
             replacementHeuristicScore >=
                 contextThresholds.MinimumHeuristicScore;
-        var action = conflictingStructuralEvidence
+        // Only reviewed lowercase targets can resolve conflicting short-word evidence.
+        // Ordinal lookup leaves acronyms and names to the ordinary policy.
+        var shortWordCandidate =
+            original.Length is 3 or 4 && !shouldCorrect && !confidentlyKeep &&
+            !knownWordCandidate && !contextualCandidate &&
+            classification.Kind == TokenKind.NormalWord &&
+            !originalAnalysis.IsKnownWord && replacementAnalysis.IsKnownWord &&
+            _settings.MinimumReplacementScore is null && _settings.MinimumScoreDifference is null &&
+            lexicalThresholds is not null &&
+            replacementScore >= lexicalThresholds.MinimumReplacementScore &&
+            difference >= lexicalThresholds.MinimumScoreDifference &&
+            replacementHeuristicScore >= lexicalThresholds.MinimumHeuristicScore &&
+            _recognitionPolicy.ShortConversationalWords?.Contains(replacement) == true;
+        var englishWordCandidate =
+            targetLanguage == DetectedLanguage.English &&
+            !shouldCorrect && !contextualCandidate && !shortWordCandidate &&
+            !conflictingStructuralEvidence && !originalAnalysis.IsKnownWord && replacementAnalysis.IsKnownWord &&
+            classification.Kind == TokenKind.NormalWord &&
+            _settings.MinimumReplacementScore is null && _settings.MinimumScoreDifference is null &&
+            _recognitionPolicy.KnownEnglishWordCandidate is { } english &&
+            english.Contains(original.Length) &&
+            replacementScore >= english.Thresholds.MinimumReplacementScore &&
+            difference >= english.Thresholds.MinimumScoreDifference;
+        var action = conflictingStructuralEvidence && !shortWordCandidate
             ? RecognitionAction.Ambiguous
-            : shouldCorrect || contextualCandidate || knownWordCandidate
+            : shouldCorrect || contextualCandidate || knownWordCandidate || shortWordCandidate || englishWordCandidate
                 ? RecognitionAction.Convert
                 : confidentlyKeep
                     ? RecognitionAction.Keep
                     : RecognitionAction.Ambiguous;
         var reason = action switch
         {
+            RecognitionAction.Convert when englishWordCandidate =>
+                "KnownEnglishWordCandidate",
+            RecognitionAction.Convert when shortWordCandidate =>
+                "ShortWordCandidate",
             RecognitionAction.Convert when knownWordCandidate =>
                 "KnownWordCandidate",
             RecognitionAction.Convert when contextualCandidate =>

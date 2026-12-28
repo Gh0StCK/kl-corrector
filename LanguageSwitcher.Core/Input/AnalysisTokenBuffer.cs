@@ -17,12 +17,21 @@ public sealed class AnalysisTokenBuffer
 
     public bool HasContent => _currentToken.Length > 0;
 
+    private readonly Stack<(int Offset, char Alternative)> _sentenceKeys = new();
+
+    public char? LastKeyAlternative =>
+        _sentenceKeys.TryPeek(out var key) && key.Offset == _currentToken.Length - 1
+            ? key.Alternative : null;
+
     public void Append(char character) => Append(character, literalPunctuation: false);
 
-    public void Append(char character, bool literalPunctuation)
+    public void Append(char character, bool literalPunctuation, char? physicalAlternative = null)
     {
         if (!char.IsWhiteSpace(character))
         {
+            if (!literalPunctuation && physicalAlternative is { } alternative &&
+                (character is '.' or ',' or '?' or '!' || alternative is '.' or ',' or '?' or '!'))
+                _sentenceKeys.Push((_currentToken.Length, alternative));
             _completedLiteralPunctuation = -1;
             if (literalPunctuation && _firstLiteralPunctuation < 0)
             {
@@ -36,6 +45,7 @@ public sealed class AnalysisTokenBuffer
     {
         if (_currentToken.Length > 0)
         {
+            if (LastKeyAlternative.HasValue) _sentenceKeys.Pop();
             _currentToken.Length--;
             if (_firstLiteralPunctuation >= _currentToken.Length)
             {
@@ -48,6 +58,7 @@ public sealed class AnalysisTokenBuffer
 
     public string? Complete(out int literalPunctuationIndex)
     {
+        _sentenceKeys.Clear();
         literalPunctuationIndex = _firstLiteralPunctuation;
         _completedLiteralPunctuation = _firstLiteralPunctuation;
         _completedLength = _currentToken.Length;
@@ -97,6 +108,7 @@ public sealed class AnalysisTokenBuffer
 
     public void Reset()
     {
+        _sentenceKeys.Clear();
         _currentToken.Clear();
         _firstLiteralPunctuation = -1;
         _completedLiteralPunctuation = -1;

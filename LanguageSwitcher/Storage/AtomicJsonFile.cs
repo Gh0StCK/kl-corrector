@@ -8,7 +8,8 @@ internal static class AtomicJsonFile
 {
     private static readonly UTF8Encoding Utf8WithoutBom = new(false);
 
-    internal static void Write<T>(string destinationPath, T value, JsonSerializerOptions options)
+    internal static void Write<T>(string destinationPath, T value, JsonSerializerOptions options,
+        bool flushToDisk = false)
     {
         var directory = Path.GetDirectoryName(destinationPath);
         if (string.IsNullOrWhiteSpace(directory))
@@ -21,7 +22,16 @@ internal static class AtomicJsonFile
         var json = JsonSerializer.Serialize(value, options);
         try
         {
-            File.WriteAllText(temporaryPath, json, Utf8WithoutBom);
+            if (flushToDisk)
+            {
+                using var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(Utf8WithoutBom.GetBytes(json));
+                stream.Flush(flushToDisk: true);
+            }
+            else
+            {
+                File.WriteAllText(temporaryPath, json, Utf8WithoutBom);
+            }
             File.Move(temporaryPath, destinationPath, overwrite: true);
         }
         finally

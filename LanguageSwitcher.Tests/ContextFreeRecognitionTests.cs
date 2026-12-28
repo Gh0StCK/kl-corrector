@@ -6,6 +6,138 @@ namespace LanguageSwitcher.Tests;
 
 internal static class ContextFreeRecognitionTests
 {
+    public static void LongEnglishWords()
+    {
+        var engine = new DecisionEngine();
+        var previous = new DecisionEngine(dataProvider: new BaselineProvider(enableCandidate: true, disableEnglish: true));
+        foreach (var (source, target) in new[] { ("ифьищщ", "bamboo"), ("фгещьфешс", "automatic") })
+        {
+            var decision = engine.Evaluate(source);
+            Require(!previous.Evaluate(source).ShouldCorrect && decision.ShouldCorrect &&
+                decision.Reason == "KnownEnglishWordCandidate" && decision.Replacement == target, $"Missed {target}");
+            Require(!engine.Evaluate(target).ShouldCorrect, $"Changed {target}");
+            Require(!engine.Evaluate(source, new UserCorrectionPolicy([source])).ShouldCorrect, "Lost exclusion");
+            var rule = new UserCorrectionPolicy([], [new UserCorrectionRule(source, "custom")]);
+            Require(engine.Evaluate(source, rule).Replacement == "custom", "Lost explicit replacement");
+            foreach (var settings in new[] { new RecognitionSettings(MinimumReplacementScore: 100),
+                         new RecognitionSettings(MinimumScoreDifference: 100) })
+                Require(!new DecisionEngine(settings).Evaluate(source).ShouldCorrect, "Ignored override");
+        }
+
+        var mapper = new LanguageSwitcher.Core.Layout.LayoutMapper();
+        using var reader = EmbeddedRecognitionDataProvider.Instance.OpenFrequencyLexicon(DetectedLanguage.English);
+        var count = 0;
+        var hits = 0;
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var word = line.Split(' ', '\t')[0];
+            var decision = engine.Evaluate(mapper.ConvertToRussian(word));
+            count++;
+            if (!decision.ShouldCorrect) continue;
+            Require(decision.Replacement == word, $"Incorrect replacement for {word}");
+            hits++;
+        }
+        Console.WriteLine($"      English dictionary: {hits}/{count}");
+        Require(count > 17000 && hits * 10 >= count * 9, "English dictionary below 90%.");
+
+        using var russian = EmbeddedRecognitionDataProvider.Instance.OpenFrequencyLexicon(DetectedLanguage.Russian);
+        while (russian.ReadLine() is { } line)
+        {
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var word = line.Split(' ', '\t')[0];
+            Check(word);
+            Check(word.ToUpperInvariant());
+            Check(char.ToUpperInvariant(word[0]) + word[1..]);
+            if (word.Length < 7) continue;
+            Check(word[1..]);
+            Check(word.Remove((int)Math.Round(word.Length / 2.0), 1));
+            Check(word[..^1]);
+        }
+
+        void Check(string input)
+        {
+            var decision = engine.Evaluate(input);
+            if (!decision.ShouldCorrect) return;
+            var before = previous.Evaluate(input);
+            Require(before.ShouldCorrect && before.Replacement == decision.Replacement,
+                $"New English conversion: {input} → {decision.Replacement}");
+        }
+    }
+
+    public static void SentenceMatrix()
+    {
+        const string sample = """
+            буква быстро версия вечером вместе вот вперед время все встреча вчера готов давай далеко домой
+            еще забрать завтра загрузка закрыть запятая игра иногда клавиша кнопка купить курсор лучше
+            медленно месяц минуту нажатие назад напиши начало неделя нельзя ничего нормально ночью нужна
+            нужно обновить обратно опять ответить открыть отлично отправить пока получил помоги понятно
+            почему почти пробел проблема проверить пропало противник рядом сверху секунду сколько скоро
+            слева снизу совсем спасибо справа стой так теперь точка утром хуже above almost already always
+            are attack back behind below better build bye chat click coffee coming comma cursor defend
+            delete dinner enemy error evening fine first fixed for game great happens heal help how issue
+            join later left letter line maybe meeting minute never next nice nothing office open period
+            phone play please push ready really received release reply report right round second send
+            sometimes soon sorry space team thanks today together tomorrow tonight update version wait
+            waiting welcome who why works wrong yesterday
+            """;
+        var engine = new DecisionEngine();
+        var mapper = new LanguageSwitcher.Core.Layout.LayoutMapper();
+        var words = sample.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var english in new[] { false, true })
+            foreach (var physical in new[] { false, true })
+            {
+                var total = 0;
+                var hits = 0;
+                foreach (var word in words.Where(w => char.IsAsciiLetter(w[0]) == english))
+                    foreach (var mark in ".,?!")
+                    {
+                        var target = word + mark;
+                        var input = physical ? mapper.ConvertLayout(target) : mapper.ConvertLayout(word) + mark;
+                        var decision = engine.Evaluate(input, null, DetectedLanguage.Unknown, false,
+                            physical ? mapper.ConvertLayout(input)[^1] : null);
+                        total++;
+                        if (decision.ShouldCorrect)
+                        {
+                            var actual = LanguageSwitcher.Core.Correction.CorrectionTextComposer.ReplaceCore(
+                                input, decision.Original, decision.Replacement);
+                            Require(actual == target, $"{input} → {actual}, expected {target}");
+                            hits++;
+                        }
+                        var clean = engine.Evaluate(target, null, DetectedLanguage.Unknown, false,
+                            physical ? mapper.ConvertLayout(target)[^1] : null);
+                        Require(!clean.ShouldCorrect, $"Changed correct input: {target}");
+                    }
+                Console.WriteLine($"      Punctuation EN={english} physical={physical}: {hits}/{total}");
+                Require(total >= 300 && hits * 10 >= total * 9, "Punctuation recall below 90%.");
+            }
+    }
+
+    public static void ShortConversationalWords()
+    {
+        var engine = new DecisionEngine();
+        foreach (var (source, target) in new[] {
+            ("nen", "тут"), ("relf", "куда"), ("dfit", "ваше"),
+            ("dfif", "ваша"), ("dfie", "вашу"), ("yfit", "наше"),
+            ("нуы", "yes"), ("црн", "why"), ("фыл", "ask"),
+            ("вфв", "dad"), ("ауц", "few"), ("ьщь", "mom") })
+        {
+            var decision = engine.Evaluate(source);
+            Require(decision.ShouldCorrect && decision.Replacement == target, $"Missed {source} → {target}.");
+            Require(!engine.Evaluate(target).ShouldCorrect, $"Changed correct word {target}.");
+            Require(!engine.Evaluate(source, new UserCorrectionPolicy([source], [])).ShouldCorrect,
+                $"Ignored exclusion for {source}.");
+            var rule = new UserCorrectionPolicy([], [new UserCorrectionRule(source, "custom")]);
+            Require(engine.Evaluate(source, rule).Replacement == "custom", $"Ignored rule for {source}.");
+            foreach (var settings in new[] { new RecognitionSettings(MinimumScoreDifference: 100),
+                new RecognitionSettings(MinimumReplacementScore: 100), new RecognitionSettings(MinimumWordLength: 5) })
+                Require(!new DecisionEngine(settings).Evaluate(source).ShouldCorrect, $"Ignored threshold for {source}.");
+        }
+        foreach (var token in new[] { "tot", "cel", "пгт", "NEN", "НУЫ", "Nen", "ит", "it", "no", "да",
+                     "nen12", "foo_nen", "nen@example.org", "https://example.org/nen" })
+            Require(!engine.Evaluate(token).ShouldCorrect, $"Unexpected replacement: {token}.");
+    }
+
     private const string CorpusResource =
         "LanguageSwitcher.Tests.TestData.context-free-recognition.jsonl";
 
@@ -227,12 +359,14 @@ internal static class ContextFreeRecognitionTests
     // Keep the old corpus frozen and compare the new rule with the old policy.
     private sealed class BaselineProvider(
         bool enableCandidate = false, bool removeSupplement = false,
-        bool usePreviousThresholds = false) : IRecognitionDataProvider
+        bool usePreviousThresholds = false, bool disableEnglish = false) : IRecognitionDataProvider
     {
         private readonly IRecognitionDataProvider _source = EmbeddedRecognitionDataProvider.Instance;
         public RecognitionDataPack GetData()
         {
             var data = _source.GetData();
+            if (disableEnglish)
+                data = data with { Policy = data.Policy with { KnownEnglishWordCandidate = null } };
             return data with
             {
                 Policy = usePreviousThresholds

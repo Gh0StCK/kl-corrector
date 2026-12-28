@@ -1,10 +1,19 @@
 {
   "schemaVersion": 7,
-  "dataVersion": "2026.11-v21",
+  "dataVersion": "2026.12-v23",
   "policy": {
     "minimumWordLength": 3,
     "frequencyEvidenceWeight": 1,
+    "knownEnglishWordCandidate": {
+      "minimumLength": 6,
+      "minimumReplacementScore": 55,
+      "minimumScoreDifference": 25
+    },
     "knownWordCandidate": {
+      "shortConversationalWords": [
+        "ваша", "ваше", "вашу", "куда", "наше", "тут",
+        "ask", "dad", "few", "mom", "why", "yes"
+      ],
       "minimumReplacementScore": 35,
       "minimumScoreDifference": 3,
       "minimumHeuristicScore": 80,

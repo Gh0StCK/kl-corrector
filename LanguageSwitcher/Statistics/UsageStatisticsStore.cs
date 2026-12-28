@@ -511,75 +511,19 @@ internal sealed class UsageStatisticsStore : IDisposable
             now + RuntimeCheckpointInterval;
     }
 
+    private string RecoveryPath => StatisticsPath + ".bak";
+    private string StaleRecoveryPath => RecoveryPath + ".stale";
+
     private UsageStatisticsDocument Load()
     {
-        if (!File.Exists(StatisticsPath))
+        if (!File.Exists(StatisticsPath) && !File.Exists(RecoveryPath))
         {
             return CreateEmptyDocument();
         }
 
         try
         {
-            var json = File.ReadAllText(StatisticsPath);
-            var loaded =
-                JsonSerializer.Deserialize<UsageStatisticsDocument>(
-                    json,
-                    SerializerOptions)
-                ?? throw new InvalidDataException(
-                    "Файл локальной статистики пуст.");
-            if (loaded.SchemaVersion is not (1 or CurrentSchemaVersion))
-            {
-                throw new InvalidDataException(
-                    "Версия файла локальной статистики не поддерживается.");
-            }
-
-            loaded.Days ??= [];
-            foreach (var day in loaded.Days)
-            {
-                day.Counters ??= new Dictionary<string, long>(
-                    StringComparer.Ordinal);
-                day.Counters = day.Counters
-                    .Where(pair => pair.Value >= 0)
-                    .ToDictionary(
-                        pair => pair.Key,
-                        pair => pair.Value,
-                        StringComparer.Ordinal);
-            }
-
-            loaded.Days = loaded.Days
-                .GroupBy(day => day.Date)
-                .Select(group =>
-                {
-                    var merged = new UsageStatisticsDayDocument
-                    {
-                        Date = group.Key
-                    };
-                    foreach (var day in group)
-                    {
-                        foreach (var pair in day.Counters)
-                        {
-                            var metric =
-                                UsageStatisticsEventMapper.TryGetMetric(
-                                    pair.Key);
-                            merged.Counters[pair.Key] =
-                                metric.HasValue &&
-                                UsageStatisticsEventMapper.IsPeak(
-                                    metric.Value)
-                                    ? Math.Max(
-                                        merged.Counters.GetValueOrDefault(
-                                            pair.Key),
-                                        pair.Value)
-                                    : merged.Counters.GetValueOrDefault(
-                                        pair.Key) + pair.Value;
-                        }
-                    }
-
-                    return merged;
-                })
-                .OrderBy(day => day.Date)
-                .ToList();
-            loaded.SchemaVersion = CurrentSchemaVersion;
-            return loaded;
+            return ReadDocument(StatisticsPath);
         }
         catch (Exception exception)
         {
@@ -589,15 +533,109 @@ internal sealed class UsageStatisticsStore : IDisposable
                 (backup.FileName is not null
                     ? $" Повреждённый файл сохранён как {backup.FileName}."
                     : backup.ErrorType is not null
-                        ? $" Не удалось создать резервную копию " +
-                          $"({backup.ErrorType})."
+                        ? $" Не удалось создать резервную копию ({backup.ErrorType})."
                         : string.Empty);
-            return CreateEmptyDocument();
+            if (backup.FileName is not null || exception is FileNotFoundException)
+                _changeVersion++;
+            if (File.Exists(RecoveryPath) && !File.Exists(StaleRecoveryPath))
+            {
+                try
+                {
+                    var recovered = ReadDocument(RecoveryPath);
+                    LastError += " Статистика восстановлена из резервной копии.";
+                    return recovered;
+                }
+                catch (Exception recoveryError)
+                {
+                    LastError += $" Ошибка восстановления: {recoveryError.GetType().Name}.";
+                }
+            }
+            return new UsageStatisticsDocument { CollectionEnabled = false };
         }
     }
 
-    private void Write(UsageStatisticsDocument document) =>
-        AtomicJsonFile.Write(StatisticsPath, document, SerializerOptions);
+    private static UsageStatisticsDocument ReadDocument(string path)
+    {
+        var json = File.ReadAllText(path);
+        var loaded =
+            JsonSerializer.Deserialize<UsageStatisticsDocument>(
+                json,
+                SerializerOptions)
+            ?? throw new InvalidDataException(
+                "Файл локальной статистики пуст.");
+        if (loaded.SchemaVersion is not (1 or CurrentSchemaVersion))
+        {
+            throw new InvalidDataException(
+                "Версия файла локальной статистики не поддерживается.");
+        }
+
+        loaded.Days ??= [];
+        foreach (var day in loaded.Days)
+        {
+            day.Counters ??= new Dictionary<string, long>(
+                StringComparer.Ordinal);
+            day.Counters = day.Counters
+                .Where(pair => pair.Value >= 0)
+                .ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value,
+                    StringComparer.Ordinal);
+        }
+
+        loaded.Days = loaded.Days
+            .GroupBy(day => day.Date)
+            .Select(group =>
+            {
+                var merged = new UsageStatisticsDayDocument
+                {
+                    Date = group.Key
+                };
+                foreach (var day in group)
+                {
+                    foreach (var pair in day.Counters)
+                    {
+                        var metric =
+                            UsageStatisticsEventMapper.TryGetMetric(
+                                pair.Key);
+                        merged.Counters[pair.Key] =
+                            metric.HasValue &&
+                            UsageStatisticsEventMapper.IsPeak(
+                                metric.Value)
+                                ? Math.Max(
+                                    merged.Counters.GetValueOrDefault(
+                                        pair.Key),
+                                    pair.Value)
+                                : merged.Counters.GetValueOrDefault(
+                                    pair.Key) + pair.Value;
+                    }
+                }
+
+                return merged;
+            })
+            .OrderBy(day => day.Date)
+            .ToList();
+        loaded.SchemaVersion = CurrentSchemaVersion;
+        return loaded;
+    }
+
+    private void Write(UsageStatisticsDocument document)
+    {
+        // Never restore a previous collection preference or cleared counters
+        // from a locked mirror. Retry the failed save on the next flush.
+        try
+        {
+            AtomicJsonFile.Write(RecoveryPath, document, SerializerOptions, flushToDisk: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            File.WriteAllText(StaleRecoveryPath, string.Empty);
+            AtomicJsonFile.Write(StatisticsPath, document, SerializerOptions, flushToDisk: true);
+            throw;
+        }
+        AtomicJsonFile.Write(StatisticsPath, document, SerializerOptions, flushToDisk: true);
+        if (File.Exists(StaleRecoveryPath))
+            File.Delete(StaleRecoveryPath);
+    }
 
     private static UsageStatisticsSnapshot CreateSnapshot(
         UsageStatisticsDocument document) =>

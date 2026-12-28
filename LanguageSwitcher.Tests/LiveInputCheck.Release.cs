@@ -19,7 +19,15 @@ internal static partial class LiveInputCheck
                 "Rapid corrections never corrupt input").ToList();
         cases.AddRange([
             new("Russian slow", pl, "ghbdtn ", "привет ", 100),
+            new("Russian period", pl, "ghbdtn/ ", "привет. ", 35),
+            new("Russian comma", pl, "ghbdtn? ", "привет, ", 35),
+            new("Russian question", pl, "ghbdtn& ", "привет? ", 35),
+            new("English period", ru, "hello. ", "hello. ", 35),
+            new("English comma", ru, "hello, ", "hello, ", 35),
+            new("English question", ru, "hello? ", "hello? ", 35),
             new("English fast", ru, "hello ", "hello ", 8),
+            new("English long dictionary word", ru, "automatic ", "automatic ", 30),
+            new("English six-letter dictionary word", ru, "bamboo. ", "bamboo. ", 30),
             new("Russian thanks", pl, "cgfcb,j ", "спасибо ", 35),
             new("Short how", pl, "rfr ", "как ", 35),
             new("Short I manual", pl, "z" + stop, "я", 35),

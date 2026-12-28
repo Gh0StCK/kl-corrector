@@ -82,6 +82,7 @@ internal static partial class LiveInputCheck
                             alternate.Clear();
                             kReleases = 0;
                             editor.CopyRequests = alternate.CopyRequests = 0;
+                            editor.CopyDelayMilliseconds = command.CopyDelayMilliseconds;
                             editor.Text = command.Seed ?? string.Empty;
                             editor.SelectionStart = editor.TextLength;
                             if (command.SelectAll) editor.SelectAll();
@@ -234,6 +235,10 @@ internal static partial class LiveInputCheck
         new Scenario("Enter keeps previous line", "00000409", "hello \rghbdtn ", "hello \r\nпривет ", 35),
         new Scenario("Safety WordBreak missing prefix", "00000419", "hom~\u0013", "whom", 35,
             Seed: "ц", ExpectedSelection: "", PreviousClipboard: "fixture"),
+        new Scenario("Safety WordBreak late clipboard", "00000419", "hom~\u0013", "whom", 35,
+            Seed: "ц", ExpectedSelection: "", PreviousClipboard: "fixture", CopyDelayMilliseconds: 125),
+        new Scenario("Safety WordBreak slow copy", "00000419", "hom~\u0013", "whom", 35,
+            Seed: "ц", ExpectedSelection: "", PreviousClipboard: "fixture", CopyDelayMilliseconds: 220),
         new Scenario("Safety WordBreak cycle", "00000419", "whom~\u0013~\u0013", "црщь", 35,
             ExpectedSelection: "", PreviousClipboard: "fixture"),
         new Scenario("Safety WordBreak previous word", "00000419", "whom~\u0013", "test whom", 35,
@@ -373,7 +378,7 @@ internal static partial class LiveInputCheck
                     new EditorCommand(
                         "Reset",
                         scenario.Layout,
-                        scenario.PasteDelayMilliseconds, scenario.Seed, scenario.SelectAll)));
+                        scenario.PasteDelayMilliseconds, scenario.Seed, scenario.SelectAll, scenario.CopyDelayMilliseconds)));
                 var initial = JsonSerializer.Deserialize<EditorState>(
                     (await reader.ReadLineAsync()
                         .WaitAsync(TimeSpan.FromSeconds(5)))!)!;
@@ -497,6 +502,8 @@ internal static partial class LiveInputCheck
                             '.' => (byte)0xBE,
                             ']' => (byte)0xDD,
                             '/' => (byte)0xBF,
+                            '?' => (byte)0xBF,
+                            '&' => (byte)0x37,
                             '\\' => (byte)0xDC,
                             '-' => (byte)0xBD,
                             ':' => (byte)0xBA,
@@ -551,7 +558,7 @@ internal static partial class LiveInputCheck
                         if (character == ' ' && scenario.LockBeforeBoundaryMilliseconds > 0)
                             clipboardLock = HoldClipboardAsync(null, 0, scenario.LockBeforeBoundaryMilliseconds);
                         var shift = (char.IsLetter(character) && (char.IsUpper(character) != scenario.CapsLock)) ||
-                                    character is '\u0014' or '\u0015' or ':' or '@' or '!' or '%';
+                                    character is '\u0014' or '\u0015' or ':' or '@' or '!' or '%' or '?' or '&';
                         if (shift) KeybdEvent(0x10, (byte)MapVirtualKey(0x10, 0), 0, 0x4C535445);
                         var downCount = !repeatedBoundarySent && character is ' ' or '\r' or '\t'
                             ? scenario.BoundaryDownCount : 1;
@@ -580,6 +587,8 @@ internal static partial class LiveInputCheck
                     observed = actual;
                     if (scenario.Name.StartsWith("Safety WordBreak ", StringComparison.Ordinal))
                         Console.WriteLine($"{scenario.Name}: copy requests = {actual.CopyRequests}");
+                    if (scenario.CopyDelayMilliseconds > 0 && actual.CopyRequests != 1)
+                        throw new InvalidOperationException($"{scenario.Name}: expected exactly one delayed copy.");
                     var matches = scenario.Expected is { } expected
                         ? actual.Text == expected
                         : new LayoutMapper().ConvertToEnglish(actual.Text) == scenario.Keys;
@@ -986,7 +995,7 @@ internal static partial class LiveInputCheck
     private sealed record EditorCommand(
         string Operation,
         string? Layout,
-        int PasteDelayMilliseconds, string? Seed = null, bool SelectAll = false);
+        int PasteDelayMilliseconds, string? Seed = null, bool SelectAll = false, int CopyDelayMilliseconds = 0);
     private sealed record EditorState(long Window, string Text, string Selection, string OtherText,
         int KReleases, int CopyRequests, int OtherCopyRequests);
     private sealed record Scenario(string Name, string Layout, string Keys, string? Expected, int Delay,
@@ -1005,7 +1014,8 @@ internal static partial class LiveInputCheck
         bool CapsLock = false, bool ChangeFieldBeforeDispatch = false,
         int BoundaryDownCount = 1,
         bool ChangeVirtualFocusAfterFirstCharacter = false, bool OverlapSpaceWithNextKey = false,
-        int AnalysisDelayMilliseconds = 0, bool ChangeVirtualFieldBeforeDispatch = false);
+        int AnalysisDelayMilliseconds = 0, bool ChangeVirtualFieldBeforeDispatch = false,
+        int CopyDelayMilliseconds = 0);
 
     private static void SendKey(byte key, bool up) =>
         KeybdEvent(key, (byte)MapVirtualKey(key, 0), up ? 2u : 0u, 0x4C535445);
@@ -1153,10 +1163,15 @@ internal static partial class LiveInputCheck
     {
         private const int WmPaste = 0x0302;
         internal int CopyRequests;
+        internal int CopyDelayMilliseconds;
 
         protected override bool ProcessCmdKey(ref Message message, Keys keyData)
         {
-            if (keyData == (Keys.Control | Keys.C)) CopyRequests++;
+            if (keyData == (Keys.Control | Keys.C))
+            {
+                CopyRequests++;
+                if (CopyDelayMilliseconds > 0) Thread.Sleep(CopyDelayMilliseconds);
+            }
             return base.ProcessCmdKey(ref message, keyData);
         }
 

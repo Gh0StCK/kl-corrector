@@ -32,6 +32,7 @@ public sealed class InputInjector
     private const uint MapVkToScanCode = 0;
     private static readonly TimeSpan ClipboardSelectionDelay =
         TimeSpan.FromMilliseconds(80);
+    internal const int WordCopyTimeoutMilliseconds = 300;
     private static readonly TimeSpan ClipboardReplacementLeaseDuration =
         TimeSpan.FromMilliseconds(750);
     internal event Action<Exception>? ClipboardRestoreFailed;
@@ -182,12 +183,18 @@ public sealed class InputInjector
             // The clipboard owner must service synchronous ownership messages
             // while the target handles Ctrl+C. A sleeping STA can deadlock it.
             var copyWait = System.Diagnostics.Stopwatch.StartNew();
+            // A late Ctrl+C can overwrite the restored clipboard. Break can
+            // finish early as soon as the target's copy is stable.
+            var copyTimeout = selectPreviousWord
+                ? TimeSpan.FromMilliseconds(WordCopyTimeoutMilliseconds)
+                : ClipboardSelectionDelay;
             var lastSequence = ownedClipboardSequence;
-            while (copyWait.Elapsed < ClipboardSelectionDelay)
+            while (copyWait.Elapsed < copyTimeout)
             {
                 Application.DoEvents();
                 if (selectPreviousWord)
                 {
+                    if (!CanCopy()) throw new InputSupersededException();
                     // Wait for two matching samples, not the editor's initial EmptyClipboard.
                     var sequence = GetClipboardSequenceNumber();
                     if (sequence != ownedClipboardSequence && ShouldRestoreClipboard(lastSequence, sequence) &&

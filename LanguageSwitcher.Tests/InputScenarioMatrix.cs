@@ -184,6 +184,36 @@ internal static class InputScenarioMatrix
             "Windows returned no loaded keyboard layouts");
     }
 
+    public static void ValidateSentenceKeys()
+    {
+        foreach (var (layout, keys, expected) in new[]
+        {
+            (0x0415, "ghbdtn/", "привет."), (0x0415, "ghbdtn?", "привет,"),
+            (0x0415, "ghbdtn&", "привет?"), (0x0415, "ghbdtn!", "привет!"),
+            (0x0419, "hello.", "hello."), (0x0419, "hello,", "hello,"),
+            (0x0419, "hello?", "hello?"), (0x0419, "hello!", "hello!"),
+            (0x0415, "hello/", ""), (0x0415, "src/ghbdtn/", ""),
+            (0x0415, "ghbdtn/&", ""), (0x0415, "bye.", ""), (0x0419, "k.,k.", "")
+        })
+        {
+            using var fixture = new ControllerFixture(call => SafeResult("sentence", call));
+            var decisions = new List<CorrectionDecision>();
+            fixture.Controller.AnalysisCompleted += decisions.Add;
+            foreach (var character in keys)
+            {
+                var (key, shift) = KeyFor(character);
+                fixture.Send(key, shift, layout);
+            }
+            fixture.Send(0x20, layout: layout);
+            var decision = decisions.Single();
+            var token = layout == 0x0419 ? new LayoutMapper().ConvertToRussian(keys) : keys;
+            var actual = decision.ShouldCorrect
+                ? LanguageSwitcher.Core.Correction.CorrectionTextComposer.ReplaceCore(
+                    token, decision.Original, decision.Replacement) : "";
+            Require(actual == expected, $"{keys}: expected '{expected}', got '{actual}'");
+        }
+    }
+
     public static void ValidateNumpadPunctuationRecognition()
     {
         foreach (var (prefix, finalKey, shift, backspace, expected) in
@@ -654,17 +684,32 @@ internal static class InputScenarioMatrix
 
     public static void ValidateRepeatedBoundaryReset()
     {
+        foreach (var repeated in new[] { true, false })
+            ValidateUnsafeBoundary(repeated);
+    }
+
+    private static void ValidateUnsafeBoundary(bool repeated)
+    {
         using var fixture = new ControllerFixture(call => SafeResult("field-a", call));
         var decisions = new List<CorrectionDecision>();
         fixture.Controller.AnalysisCompleted += decisions.Add;
         foreach (var key in KeysFor("ghbdtn")) fixture.Send(key);
         fixture.Controller.ProcessEventAsync(CreateEvent(0x20, (nint)0x0409) with
         {
-            IsRepeatedBoundary = true
+            IsRepeatedBoundary = repeated,
+            IsSpaceRollover = !repeated
         }).GetAwaiter().GetResult();
         Require(decisions.Count == 0 && fixture.Controller.CurrentAnalysisToken.Length == 0 &&
             fixture.Controller.CurrentCorrectionCandidate is null,
-            "repeated separator retained or corrected an ambiguous token");
+            $"unsafe separator retained or corrected an ambiguous token (repeat={repeated})");
+        var events = new List<string>();
+        fixture.ObserveEvents(events.Add);
+        fixture.Controller.ProcessEventAsync(CreateEvent(0x13, (nint)0x0409) with
+        {
+            HotkeyCommand = HotkeyCommand.ManualCorrection
+        }).GetAwaiter().GetResult();
+        Require(events.Contains("ManualCorrectionSkipped") && !events.Contains("ManualCorrectionCompleted"),
+            "Break used stale text without a readable caret");
         foreach (var key in KeysFor("ghbdtn")) fixture.Send(key);
         fixture.Send(0x20);
         Require(decisions.Count == 1 && decisions[0].ShouldCorrect &&
@@ -1367,6 +1412,8 @@ internal static class InputScenarioMatrix
         public GlobalInputController Controller { get; }
 
         public RecognitionJournal Journal => _diagnosticLog.RecognitionJournal;
+
+        public void ObserveEvents(Action<string> handler) => _diagnosticLog.EventWritten += handler;
 
         public void Send(uint virtualKey, bool shift = false, nint? layout = null, nint? inputTargetWindow = null)
         {

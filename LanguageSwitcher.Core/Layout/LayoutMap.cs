@@ -25,6 +25,13 @@ public static class LayoutMap
     public static IReadOnlyDictionary<char, char> RussianToEnglish { get; } =
         CreateMap(RussianUnshifted + RussianShifted, EnglishUnshifted + EnglishShifted);
 
+    internal static bool AreEnglishKeysForRussianLetters(string text)
+    {
+        foreach (var character in text)
+            if (!IsEnglishKeyForRussianLetter(character)) return false;
+        return true;
+    }
+
     public static bool IsEnglishKeyForRussianLetter(char character) =>
         EnglishToRussian.TryGetValue(character, out var mappedCharacter) &&
         IsRussianLetter(mappedCharacter);

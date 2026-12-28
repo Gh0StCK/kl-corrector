@@ -43,8 +43,7 @@ public sealed class ShortPhraseRecognizer
             anchorDecision.TargetLanguage != DetectedLanguage.Russian ||
             anchorDecision.Classification.Kind != TokenKind.NormalWord ||
             anchorDecision.Original.Length == 0 ||
-            anchorDecision.Original.Any(character =>
-                !LayoutMap.IsEnglishKeyForRussianLetter(character)))
+            !LayoutMap.AreEnglishKeysForRussianLetters(anchorDecision.Original))
         {
             return null;
         }
@@ -54,8 +53,7 @@ public sealed class ShortPhraseRecognizer
         {
             var source = prefix.ShortWords[index];
             if (source.Length is < 1 or > 2 ||
-                source.Any(character =>
-                    !LayoutMap.IsEnglishKeyForRussianLetter(character)))
+                !LayoutMap.AreEnglishKeysForRussianLetters(source))
             {
                 return null;
             }

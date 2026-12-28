@@ -848,7 +848,8 @@ public sealed partial class GlobalInputController : IDisposable
         {
             _analysisTokenBuffer.Append(character,
                 literalPunctuation: KeyboardCharacterTranslator.IsNumpadOperator(
-                    keyboardEvent.VirtualKeyCode));
+                    keyboardEvent.VirtualKeyCode),
+                physicalAlternative: physicalAlternative);
         }
 
         var isNumericDecimal =
@@ -952,6 +953,12 @@ public sealed partial class GlobalInputController : IDisposable
                 if (matched is null || candidateSource == "CaretWord" && matched.Text != candidate.Text)
                 {
                     ResetInputState("UnconfirmedWordSelection");
+                    _diagnosticLog.Warning("ManualCorrectionSkipped", new
+                    {
+                        Reason = "UnconfirmedWordSelection",
+                        selection.Evidence,
+                        GateActive = _keyboardHook.IsWordSelectionGateActive(keyboardEvent.BoundaryDecisionGateId)
+                    });
                     StatusChanged?.Invoke("Проверьте выделение: слово не изменено.");
                     return;
                 }
@@ -1467,6 +1474,7 @@ public sealed partial class GlobalInputController : IDisposable
         bool allowAutomaticCorrection,
         bool preserveSoftLineBreak = false)
     {
+        var lastKeyAlternative = _analysisTokenBuffer.LastKeyAlternative;
         var token = _analysisTokenBuffer.Complete(out var literalPunctuationIndex);
         if (token is null)
         {
@@ -1484,7 +1492,8 @@ public sealed partial class GlobalInputController : IDisposable
             token,
             settings.UserPolicy,
             preferredLanguage,
-            hasLiteralPunctuation);
+            hasLiteralPunctuation,
+            lastKeyAlternative);
         var shortPhrasePrefix = settings.EnableShortPhraseCorrection
             ? _shortPhraseBuffer.CompleteToken(
                 token,

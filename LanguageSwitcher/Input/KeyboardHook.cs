@@ -659,7 +659,9 @@ public sealed class KeyboardHook : IDisposable
     {
         lock (_deferredPhysicalInputLock)
         {
-            var id = TryBeginBoundaryDecisionGate(key, null, verifyReplay, timeoutMilliseconds: 200);
+            // Keep the original probe/commit budget separate from the editor's Ctrl+C response.
+            var id = TryBeginBoundaryDecisionGate(key, null, verifyReplay,
+                timeoutMilliseconds: 200 + InputInjector.WordCopyTimeoutMilliseconds);
             if (id != 0) _wordSelectionGateId = id;
             return id;
         }

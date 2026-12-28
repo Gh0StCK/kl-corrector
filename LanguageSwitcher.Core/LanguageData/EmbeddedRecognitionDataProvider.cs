@@ -123,6 +123,9 @@ public sealed class EmbeddedRecognitionDataProvider : IRecognitionDataProvider
             CreateThresholdBands(document.EnglishToRussian),
             CreateThresholdBands(document.RussianToEnglish))
         {
+            KnownEnglishWordCandidate = document.KnownEnglishWordCandidate is { } english
+                ? CreateThresholdBand(english) : null,
+            ShortConversationalWords = document.KnownWordCandidate.ShortConversationalWords.ToFrozenSet(StringComparer.Ordinal),
             KnownWordCandidate = new KnownWordRecognitionThresholdData(
                 document.KnownWordCandidate.MinimumReplacementScore,
                 document.KnownWordCandidate.MinimumScoreDifference,
@@ -135,15 +138,11 @@ public sealed class EmbeddedRecognitionDataProvider : IRecognitionDataProvider
 
     private static IReadOnlyList<RecognitionThresholdBand> CreateThresholdBands(
         IEnumerable<ThresholdBandDocument> documents) =>
-        Array.AsReadOnly(
-            documents
-                .Select(document => new RecognitionThresholdBand(
-                    document.MinimumLength,
-                    document.MaximumLength,
-                    new RecognitionThresholdData(
-                        document.MinimumReplacementScore,
-                        document.MinimumScoreDifference)))
-                .ToArray());
+        Array.AsReadOnly(documents.Select(CreateThresholdBand).ToArray());
+
+    private static RecognitionThresholdBand CreateThresholdBand(ThresholdBandDocument document) =>
+        new(document.MinimumLength, document.MaximumLength,
+            new RecognitionThresholdData(document.MinimumReplacementScore, document.MinimumScoreDifference));
 
     private static LanguageRecognitionData CreateLanguageData(
         LanguageDataDocument document) =>
@@ -282,8 +281,18 @@ public sealed class EmbeddedRecognitionDataProvider : IRecognitionDataProvider
             document.MinimumWordLength,
             document.RussianToEnglish);
 
+        if (document.KnownEnglishWordCandidate is { } english)
+        {
+            if (english.MinimumLength < document.MinimumWordLength)
+                throw new InvalidDataException("Invalid English candidate length.");
+            ValidateThresholdBands("KnownEnglishWordCandidate", english.MinimumLength, [english]);
+        }
+
         var known = document.KnownWordCandidate;
         if (known is null ||
+            known.ShortConversationalWords is null ||
+            known.ShortConversationalWords.Any(word => word is not { Length: 3 or 4 } ||
+                !word.All(char.IsLower)) ||
             !double.IsFinite(known.MinimumReplacementScore) ||
             known.MinimumReplacementScore is < 0 or > 100 ||
             !double.IsFinite(known.MinimumScoreDifference) ||
@@ -429,6 +438,7 @@ public sealed class EmbeddedRecognitionDataProvider : IRecognitionDataProvider
         public double FrequencyEvidenceWeight { get; init; }
 
         public required KnownWordCandidateDocument KnownWordCandidate { get; init; }
+        public ThresholdBandDocument? KnownEnglishWordCandidate { get; init; }
 
         public required ContextualCandidateDocument ContextualCandidate { get; init; }
 
@@ -457,6 +467,7 @@ public sealed class EmbeddedRecognitionDataProvider : IRecognitionDataProvider
         public double MinimumHeuristicScore { get; init; }
         public double MaximumOriginalNGramScore { get; init; }
         public double MaximumReplacementScoreDeficit { get; init; }
+        public string[] ShortConversationalWords { get; init; } = [];
     }
 
     private sealed record StandaloneLayoutKeyCandidateDocument

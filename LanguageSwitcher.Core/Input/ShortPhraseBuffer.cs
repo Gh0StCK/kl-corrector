@@ -75,7 +75,7 @@ public sealed class ShortPhraseBuffer
 
     private static bool IsShortEnglishLayoutToken(string token) =>
         token.Length is >= 1 and <= 2 &&
-        token.All(LayoutMap.IsEnglishKeyForRussianLetter);
+        LayoutMap.AreEnglishKeysForRussianLetters(token);
 }
 
 public sealed record ShortPhrasePrefix(IReadOnlyList<string> ShortWords)

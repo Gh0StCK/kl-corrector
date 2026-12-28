@@ -45,6 +45,8 @@ public sealed record RecognitionPolicyData(
     IReadOnlyList<RecognitionThresholdBand> RussianToEnglish)
 {
     public KnownWordRecognitionThresholdData? KnownWordCandidate { get; init; }
+    public RecognitionThresholdBand? KnownEnglishWordCandidate { get; init; }
+    public IReadOnlySet<string>? ShortConversationalWords { get; init; }
 
     public RecognitionThresholdData GetThresholds(
         LayoutConversionDirection direction,

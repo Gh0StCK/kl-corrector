@@ -403,6 +403,20 @@ var tests = new (string Name, Action Run)[]
         Equal("я б не сказал", correction.ReplacementText);
         EqualInt(14, correction.CharactersToReplace);
     }),
+    ("Short phrase conversational anchor respects excluded prefix", () =>
+    {
+        var recognizer = new ShortPhraseRecognizer();
+        foreach (var exclude in new[] { false, true })
+        {
+            var policy = exclude ? new UserCorrectionPolicy(["z"], []) : UserCorrectionPolicy.Empty;
+            var buffer = new ShortPhraseBuffer();
+            var first = decisionEngine.Evaluate("z", policy);
+            buffer.CompleteToken("z", ' ', suppressPhrase: first.Classification.Kind == TokenKind.UserExcludedWord);
+            var phrase = recognizer.Evaluate(buffer.CompleteToken("nen", ' '), "nen", decisionEngine.Evaluate("nen", policy));
+            if (exclude) True(phrase is null, "Excluded prefix was overwritten.");
+            else Equal("я тут", phrase?.ReplacementText ?? "");
+        }
+    }),
     ("Short phrase recognizer preserves case", () =>
     {
         var recognizer = new ShortPhraseRecognizer();
@@ -551,7 +565,7 @@ var tests = new (string Name, Action Run)[]
         var data = EmbeddedRecognitionDataProvider.Instance.GetData();
 
         EqualInt(7, data.SchemaVersion);
-        Equal("2026.11-v21", data.DataVersion);
+        Equal("2026.12-v23", data.DataVersion);
         EqualInt(3, data.Policy.MinimumWordLength);
         True(
             data.Policy.FrequencyEvidenceWeight == 1,
@@ -682,8 +696,10 @@ var tests = new (string Name, Action Run)[]
             FrequencyLexicon.Load(englishFrequencyReader).EntryCount);
     }),
     ("Recognition context-free regressions preserve correct words", ContextFreeRecognitionTests.Regressions),
+    ("Recognition short conversational words work in both directions without overriding controls", ContextFreeRecognitionTests.ShortConversationalWords),
     ("Recognition field regressions respect words and language context", FieldRecognitionTests.Regressions),
     ("Recognition missing imperative is independent of previous language", FieldRecognitionTests.MissingImperativeIsContextIndependent),
+    ("Recognition long English dictionary words require safe evidence", ContextFreeRecognitionTests.LongEnglishWords),
     ("Recognition near-threshold words require independent evidence and ordinary gap", FieldRecognitionTests.NearThresholdKnownWordBoundaries),
     ("Recognition field controls preserve correct Russian and English", FieldRecognitionTests.Controls),
     ("Recognition field policy preserves explicit exclusions and thresholds", FieldRecognitionTests.ExplicitPolicyWins),
@@ -891,6 +907,60 @@ var tests = new (string Name, Action Run)[]
         }
         EqualInt(2000, checkedWords);
     }),
+    ("Recognition keeps sentence punctuation beside a converted word", () =>
+    {
+        foreach (var (token, expected) in new[] { ("buhf.", "игра."), (",scnhj,", "быстро,"),
+                     ("[e;t!", "хуже!"), ("yjxm.?", "ночью?"), ("цщкл,", "work,") })
+        {
+            var decision = decisionEngine.Evaluate(token);
+            True(decision.ShouldCorrect, token);
+            Equal(expected, CorrectionTextComposer.ReplaceCore(token, decision.Original, decision.Replacement));
+        }
+    }),
+    ("Recognition sentence punctuation matrix maintains 90 percent per direction", ContextFreeRecognitionTests.SentenceMatrix),
+    ("Input punctuation restores physical sign after backspace", () =>
+    {
+        var buffer = new AnalysisTokenBuffer();
+        foreach (var ch in "ghbdtn") buffer.Append(ch);
+        buffer.Append('/', false, '.');
+        buffer.Append('x', false, 'ч');
+        buffer.Backspace();
+        var sign = buffer.LastKeyAlternative;
+        var token = buffer.Complete()!;
+        Equal("привет.", decisionEngine.Evaluate(token, null, DetectedLanguage.Unknown, false, sign).Replacement);
+        True(buffer.LastKeyAlternative is null, "Completed token leaked punctuation");
+    }),
+    ("Recognition punctuation does not turn a prefix into a user rule", () =>
+    {
+        var rules = new UserCorrectionPolicy([], [new UserCorrectionRule("гугл", "Google")]);
+        False(decisionEngine.Evaluate("гуглю", rules, DetectedLanguage.Unknown, false, '.').ShouldCorrect, "гуглю");
+    }),
+    ("Recognition preserves typed final letters and punctuation rules", () =>
+    {
+        foreach (var target in new[] { "болью", "возможностью", "делаю", "ночью", "люблю" })
+        {
+            var token = mapper.ConvertLayout(target);
+            var typed = decisionEngine.Evaluate(token, null, DetectedLanguage.Unknown, false, target[^1]);
+            True(typed.ShouldCorrect && typed.Replacement == target, target);
+        }
+        var excluded = new UserCorrectionPolicy(["ghbdtn"]);
+        False(decisionEngine.Evaluate("ghbdtn/", excluded, DetectedLanguage.Unknown, false, '.').ShouldCorrect, "excluded");
+        var rule = new UserCorrectionPolicy([], [new UserCorrectionRule("ghbdtn", "override")]);
+        Equal("override.", decisionEngine.Evaluate("ghbdtn/", rule, DetectedLanguage.Unknown, false, '.').Replacement);
+        Equal("override,", decisionEngine.Evaluate("ghbdtn?", rule, DetectedLanguage.Unknown, false, ',').Replacement);
+        var exact = new UserCorrectionPolicy([], [new UserCorrectionRule("ghbdtn/", "exact")]);
+        Equal("exact", decisionEngine.Evaluate("ghbdtn/", exact, DetectedLanguage.Unknown, false, '.').Replacement);
+        False(decisionEngine.Evaluate("ghbdtn/", null, DetectedLanguage.Unknown, true, '.').ShouldCorrect, "NumPad divide");
+    }),
+    ("Input punctuation follows physical keys in both directions", InputScenarioMatrix.ValidateSentenceKeys),
+    ("Recognition preserves known English words before a sentence period", () =>
+    {
+        foreach (var context in new[] { DetectedLanguage.Unknown, DetectedLanguage.English, DetectedLanguage.Russian })
+        {
+            foreach (var token in new[] { "bye.", "Bye.", "BYE." })
+                False(decisionEngine.Evaluate(token, null, context).ShouldCorrect, token);
+        }
+    }),
     ("Recognition preserves plausible words", () =>
     {
         var words = new[]
@@ -1071,12 +1141,12 @@ var tests = new (string Name, Action Run)[]
         EqualInt(373, result.Total);
         EqualInt(161, result.ExpectedConversions);
         EqualInt(212, result.ExpectedKeeps);
-        EqualInt(158, result.PredictedConversions);
-        EqualInt(10, result.AmbiguousPredictions);
-        EqualInt(158, result.CorrectConversions);
+        EqualInt(161, result.PredictedConversions);
+        EqualInt(7, result.AmbiguousPredictions);
+        EqualInt(161, result.CorrectConversions);
         EqualInt(212, result.TrueNegatives);
         EqualInt(0, result.FalsePositives);
-        EqualInt(3, result.FalseNegatives);
+        EqualInt(0, result.FalseNegatives);
         EqualInt(0, result.IncorrectReplacements);
         True(
             result.Directions.ContainsKey("EN-RU"),
@@ -1181,8 +1251,8 @@ var tests = new (string Name, Action Run)[]
         EqualInt(290, report.Baseline.Tuning.Total);
         EqualInt(83, report.Baseline.Validation.Total);
         // Zero frequency weight still retains exact-word membership evidence.
-        EqualInt(92, report.Baseline.Tuning.CorrectConversions);
-        EqualInt(28, report.Baseline.Validation.CorrectConversions);
+        EqualInt(105, report.Baseline.Tuning.CorrectConversions);
+        EqualInt(30, report.Baseline.Validation.CorrectConversions);
 
         Console.WriteLine(
             "      Frequency weight trials " +
@@ -1235,7 +1305,7 @@ var tests = new (string Name, Action Run)[]
 
         EqualInt(21, report.Trials.Count);
         EqualInt(
-            121,
+            124,
             report.BaselineTuning.CorrectConversions);
         EqualInt(
             37,
@@ -1380,21 +1450,21 @@ var tests = new (string Name, Action Run)[]
             corpus);
 
         EqualInt(161, report.All.ExpectedConversions);
-        EqualInt(158, report.All.CorrectConversions);
-        EqualInt(3, report.All.Failures);
+        EqualInt(161, report.All.CorrectConversions);
+        EqualInt(0, report.All.Failures);
         EqualInt(124, report.Tuning.ExpectedConversions);
-        EqualInt(121, report.Tuning.CorrectConversions);
-        EqualInt(3, report.Tuning.Failures);
+        EqualInt(124, report.Tuning.CorrectConversions);
+        EqualInt(0, report.Tuning.Failures);
         EqualInt(37, report.Validation.ExpectedConversions);
         EqualInt(37, report.Validation.CorrectConversions);
         EqualInt(0, report.Validation.Failures);
         EqualInt(
-            2,
+            0,
             report.All.Causes.GetValueOrDefault(
                 RecognitionFailureCause
                     .ReplacementScoreBelowThreshold));
         EqualInt(
-            1,
+            0,
             report.All.Causes.GetValueOrDefault(
                 RecognitionFailureCause.ConflictingStructuralEvidence));
         EqualInt(
@@ -2807,6 +2877,48 @@ var tests = new (string Name, Action Run)[]
             }
         }
     }),
+    ("Local statistics recover counters and collection choice after corruption", () =>
+    {
+        var directory = Directory.CreateTempSubdirectory("KL-stats-");
+        try
+        {
+            using var store = new UsageStatisticsStore(directory.FullName, startFlushTimer: false);
+            store.RecordDiagnosticEvent("ApplicationStarted");
+            store.Flush();
+            store.SetCollectionEnabled(false);
+            File.WriteAllBytes(store.StatisticsPath, new byte[512]);
+            using var recovered = new UsageStatisticsStore(directory.FullName, startFlushTimer: false);
+            False(recovered.CollectionEnabled, "Recovery re-enabled collection");
+            EqualInt(1, (int)recovered.Current.Summarize(null)[UsageMetric.SessionsStarted]);
+            recovered.Clear();
+            File.WriteAllText(store.StatisticsPath, "{");
+            using var cleared = new UsageStatisticsStore(directory.FullName, startFlushTimer: false);
+            False(cleared.CollectionEnabled, "Clear lost collection choice");
+            EqualInt(0, cleared.Current.Days.Count);
+        }
+        finally { directory.Delete(recursive: true); }
+    }),
+    ("Local statistics reject a stale locked backup after clear", () =>
+    {
+        var directory = Directory.CreateTempSubdirectory("KL-stats-");
+        try
+        {
+            using var store = new UsageStatisticsStore(directory.FullName, startFlushTimer: false);
+            store.RecordDiagnosticEvent("ApplicationStarted");
+            store.Flush();
+            using (File.OpenRead(store.StatisticsPath + ".bak"))
+            {
+                store.SetCollectionEnabled(false);
+                store.Clear();
+                store.Dispose();
+            }
+            File.WriteAllBytes(store.StatisticsPath, new byte[512]);
+            using var recovered = new UsageStatisticsStore(directory.FullName, startFlushTimer: false);
+            False(recovered.CollectionEnabled, "Stale backup re-enabled collection");
+            EqualInt(0, recovered.Current.Days.Count);
+        }
+        finally { directory.Delete(recursive: true); }
+    }),
     ("Malformed local statistics are preserved before reset", () =>
     {
         var directory = Path.Combine(
@@ -2828,6 +2940,7 @@ var tests = new (string Name, Action Run)[]
 
             EqualInt(0, store.Current.Days.Count);
             True(store.LastError is not null, "load error is exposed");
+            False(store.CollectionEnabled, "An unreadable preference must not enable collection");
             var backup = Directory.GetFiles(
                 directory,
                 "usage-statistics.invalid-*.json").Single();
@@ -7531,7 +7644,7 @@ var tests = new (string Name, Action Run)[]
     ("Input controller resumes after focus churn on a reliable boundary", InputScenarioMatrix.ValidateFocusChurnAtBoundaryRecovers),
     ("Input controller excludes user-protected short phrase prefixes", () =>
         InputScenarioMatrix.ValidateShortPhraseUserExclusions()),
-    ("Input controller resets a repeated separator without correcting a partial token", () =>
+    ("Input controller resets a repeated separator or unsafe rollover before Break", () =>
         InputScenarioMatrix.ValidateRepeatedBoundaryReset()),
     ("Input controller reopens automatic analysis after deleting one separator", () =>
         InputScenarioMatrix.ValidateBackspaceReopensAnalysis()),

@@ -15,6 +15,9 @@ public sealed class TokenClassifier
         ',', '.', '!', '?', ':', ';'
     ];
 
+    private static readonly System.Buffers.SearchValues<char> CodeMarkers =
+        System.Buffers.SearchValues.Create("(){};=");
+
     private readonly IReadOnlySet<string> _protectedCodeTerms;
 
     public TokenClassifier(IRecognitionDataProvider? dataProvider = null)
@@ -202,13 +205,13 @@ public sealed class TokenClassifier
         return at > 0 &&
                at == value.LastIndexOf('@') &&
                at < value.Length - 3 &&
-               value[(at + 1)..].Contains('.') &&
+               value.AsSpan(at + 1).Contains('.') &&
                !value.Any(char.IsWhiteSpace);
     }
 
     private static bool HasUrlPrefix(string token)
     {
-        var value = token.TrimStart(OuterPunctuation);
+        var value = token.AsSpan().TrimStart(OuterPunctuation);
 
         return value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
@@ -245,10 +248,8 @@ public sealed class TokenClassifier
             return true;
         }
 
-        if (token.IndexOfAny(['(', ')', '{', '}', ';', '=']) >= 0 ||
-            token.Contains("::", StringComparison.Ordinal) ||
-            token.Contains("=>", StringComparison.Ordinal) ||
-            token.Contains("==", StringComparison.Ordinal))
+        if (token.AsSpan().ContainsAny(CodeMarkers) ||
+            token.Contains("::", StringComparison.Ordinal))
         {
             return true;
         }
